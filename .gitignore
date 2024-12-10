@@ -1,8 +1,15 @@
-venv
-__pycache__
-temp
+# Python
+__pycache__/
+*.pyc
+venv/
+
+# Environment and credentials
 .env
-oauth_credentials.json
-test.pdf
-test.txt
-storage
+firebase-credentials.json
+
+# Temporary files
+temp/
+
+# IDE
+.vscode/
+.idea/

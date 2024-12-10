@@ -14,7 +14,8 @@ FIREBASE_CONFIG = {
 }
 
 # File configurations
-TEMP_DIR = Path("temp")
+TEMP_DIR = Path("temp")  # Only for temporary storage before Firebase upload
+
 ALLOWED_EXTENSIONS = {
     '.jpg', '.jpeg', '.png', '.pdf', '.txt', '.doc', '.docx'
 }

@@ -1,6 +1,15 @@
 import pyrebase
 import logging
 from ..config import FIREBASE_CONFIG
+from firebase_admin import credentials, storage
+import firebase_admin
+
+cred = credentials.ApplicationDefault()
+firebase_admin.initialize_app(cred, {
+    'storageBucket': FIREBASE_CONFIG['storageBucket']
+})
+
+bucket = storage.bucket()
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -23,23 +32,21 @@ class FirebaseHandler:
         """List all files in Firebase Storage with given prefix"""
         try:
             storage_files = []
-            files = self.storage.list_files()
+            blobs = bucket.list_blobs(prefix=prefix)
             
-            for file in files:
-                if isinstance(file, dict) and 'name' in file:
-                    name = file['name']
-                else:
-                    name = str(file)
+            for blob in blobs:
+                filename = blob.name.split('/')[-1]
+                user_id = blob.name.split('/')[1] if len(blob.name.split('/')) > 2 else None
                 
-                if name.startswith(prefix):
-                    filename = name.split('/')[-1]
-                    user_id = name.split('/')[1] if len(name.split('/')) > 2 else None
-                    storage_files.append({
-                        "filename": filename,
-                        "path": name,
-                        "url": self.storage.child(name).get_url(None),
-                        "user_id": user_id
-                    })
+                # Get the download URL using Pyrebase since it's already configured
+                url = self.storage.child(blob.name).get_url(None)
+                
+                storage_files.append({
+                    "filename": filename,
+                    "path": blob.name,
+                    "url": url,
+                    "user_id": user_id
+                })
             return storage_files
         except Exception as e:
             logger.error(f"Error listing Firebase files: {str(e)}")
