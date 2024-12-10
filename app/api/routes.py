@@ -1,10 +1,11 @@
 import logging
-from fastapi import APIRouter, UploadFile, HTTPException
+from fastapi import APIRouter, UploadFile, HTTPException, Query
 from fastapi.responses import JSONResponse
 from ..core.firebase import firebase_handler
 from ..core.file_processor import save_upload_file, generate_unique_filename, get_local_files
 from ..utils.validators import validate_file
 from ..utils.ocr_processor import process_file
+from ..utils.user import get_or_create_user_folder
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -12,7 +13,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 @router.post("/upload")
-async def upload_file(file: UploadFile):
+async def upload_file(file: UploadFile, user_id: str = Query(None, description="Optional user ID. If not provided, a new one will be generated")):
     """Upload and process a file"""
     try:
         logger.info(f"Starting upload process for file: {file.filename}")
@@ -24,7 +25,8 @@ async def upload_file(file: UploadFile):
         
         # Generate unique filename and save file
         unique_filename = generate_unique_filename(file.filename)
-        temp_path = save_upload_file(file, unique_filename)
+        temp_path = save_upload_file(file, unique_filename, user_id)
+        user_id = temp_path.parent.name  # Get the user_id from the path
         logger.info(f"File saved to: {temp_path}")
         
         try:
@@ -41,6 +43,7 @@ async def upload_file(file: UploadFile):
                     content={
                         "filename": file.filename,
                         "saved_as": unique_filename,
+                        "user_id": user_id,
                         "error": result["error"]
                     }
                 )
@@ -53,13 +56,14 @@ async def upload_file(file: UploadFile):
                     content={
                         "filename": file.filename,
                         "saved_as": unique_filename,
+                        "user_id": user_id,
                         "error": "No text content found in the document"
                     }
                 )
             
             # Upload to Firebase Storage
             logger.info("Uploading to Firebase Storage...")
-            cloud_path = f"uploads/{unique_filename}"
+            cloud_path = f"uploads/{user_id}/{unique_filename}"
             download_url = firebase_handler.upload_file(str(temp_path), cloud_path)
             logger.info("Firebase upload complete")
             
@@ -67,6 +71,7 @@ async def upload_file(file: UploadFile):
             return {
                 "filename": file.filename,
                 "saved_as": unique_filename,
+                "user_id": user_id,
                 "text": result["text"],
                 "file_path": str(temp_path),
                 "storage_url": download_url
@@ -90,14 +95,14 @@ async def upload_file(file: UploadFile):
         )
 
 @router.get("/files")
-async def list_files():
+async def list_files(user_id: str = Query(None, description="Optional user ID to filter files")):
     """List all files in temp directory and Firebase Storage"""
     try:
         # Get local files
-        local_files = get_local_files()
+        local_files = get_local_files(user_id)
         
         # Get Firebase Storage files
-        storage_files = firebase_handler.list_files()
+        storage_files = firebase_handler.list_files(f"uploads/{user_id}" if user_id else "uploads/")
         
         return {
             "local_files": local_files,

@@ -33,10 +33,12 @@ class FirebaseHandler:
                 
                 if name.startswith(prefix):
                     filename = name.split('/')[-1]
+                    user_id = name.split('/')[1] if len(name.split('/')) > 2 else None
                     storage_files.append({
                         "filename": filename,
                         "path": name,
-                        "url": self.storage.child(name).get_url(None)
+                        "url": self.storage.child(name).get_url(None),
+                        "user_id": user_id
                     })
             return storage_files
         except Exception as e:
