@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>File Upload Test</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 20px auto;
+            padding: 20px;
+        }
+        .upload-container {
+            border: 2px dashed #ccc;
+            padding: 20px;
+            text-align: center;
+            margin-bottom: 20px;
+        }
+        .file-input {
+            margin: 10px 0;
+        }
+        .upload-btn {
+            background-color: #4CAF50;
+            color: white;
+            padding: 10px 20px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        .upload-btn:hover {
+            background-color: #45a049;
+        }
+        .upload-btn:disabled {
+            background-color: #cccccc;
+            cursor: not-allowed;
+        }
+        .result {
+            margin-top: 20px;
+            padding: 10px;
+            border: 1px solid #ddd;
+            border-radius: 4px;
+            display: none;
+        }
+        .error {
+            color: red;
+            margin-top: 10px;
+        }
+        .success {
+            color: green;
+        }
+        .loading {
+            display: none;
+            margin: 10px 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="upload-container">
+        <h2>File Upload Test</h2>
+        <form id="uploadForm">
+            <div class="file-input">
+                <input type="file" id="files" name="files" multiple accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.txt">
+            </div>
+            <div class="file-input">
+                <input type="text" id="userId" name="user_id" placeholder="User ID (optional)">
+            </div>
+            <button type="submit" class="upload-btn" id="uploadBtn">Upload Files</button>
+            <div id="loading" class="loading">Uploading files...</div>
+        </form>
+    </div>
+
+    <div id="result" class="result">
+        <h3>Upload Results:</h3>
+        <pre id="resultContent"></pre>
+    </div>
+
+    <script>
+        document.getElementById('uploadForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            const formData = new FormData();
+            const files = document.getElementById('files').files;
+            const userId = document.getElementById('userId').value.trim();
+            const uploadBtn = document.getElementById('uploadBtn');
+            const loading = document.getElementById('loading');
+            const resultDiv = document.getElementById('result');
+            const resultContent = document.getElementById('resultContent');
+            
+            if (files.length === 0) {
+                alert('Please select at least one file');
+                return;
+            }
+
+            // Add files to form data
+            for (let file of files) {
+                formData.append('files', file);
+            }
+
+            // Create the URL with query parameter if user_id is provided
+            const url = userId ? `/api/upload?user_id=${encodeURIComponent(userId)}` : '/api/upload';
+
+            // Show loading state
+            uploadBtn.disabled = true;
+            loading.style.display = 'block';
+            resultDiv.style.display = 'none';
+
+            try {
+                console.log('Sending request to server...');
+                const response = await fetch(url, {
+                    method: 'POST',
+                    body: formData
+                });
+
+                console.log('Response received:', response.status);
+                const result = await response.json();
+                console.log('Response data:', result);
+                
+                // Display result
+                resultDiv.style.display = 'block';
+                resultContent.innerHTML = JSON.stringify(result, null, 2);
+                
+                if (response.ok) {
+                    resultContent.className = 'success';
+                } else {
+                    resultContent.className = 'error';
+                }
+            } catch (error) {
+                console.error('Error during upload:', error);
+                resultDiv.style.display = 'block'; 
+                resultContent.className = 'error';
+                resultContent.innerHTML = `Error: ${error.message}\n\nDetails:\n- Check if server is running\n- Check browser console for more details`;
+            } finally {
+                // Hide loading state
+                uploadBtn.disabled = false;
+                loading.style.display = 'none';
+            }
+        });
+    </script>
+</body>
+</html> 
