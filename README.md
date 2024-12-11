@@ -1,9 +1,29 @@
-# Wellness Backend API
+# Document Processing API
 
-A FastAPI backend service that processes and stores documents in Firebase Storage. The service handles file uploads with OCR text extraction capabilities, organizing files by user. 
+Backend service for processing and storing documents with OCR capabilities.
 
-## Features
-- Extracts text from uploaded documents using OCR
-- Stores files in Firebase with user-specific organization
-- Supports multiple file formats (PDF, Images, DOC, DOCX)
-- Provides file management with user-based access 
+## Core Features
+- Upload multiple documents (PDF, Images, DOC, DOCX, TXT)
+- Extract text using OCR
+- Store files in Firebase Storage
+- Organize files by user ID
+- Simple test interface included
+
+## File Organization
+- Files are stored in Firebase with path: `uploads/{user_id}/{filename}`
+- Each file gets a unique name with timestamp
+- Optional user ID can be provided, else auto-generated
+
+## API Endpoints
+
+`POST /api/upload`
+- Upload one or more files
+- Query param: `user_id` (optional)
+- Returns file details and extracted text
+
+`GET /api/files`
+- List all stored files
+- Query param: `user_id` (optional) to filter by user
+
+## Test Interface
+Access `http://localhost:8000` to use the built-in test interface for uploading files. 
