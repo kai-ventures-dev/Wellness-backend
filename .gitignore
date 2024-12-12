@@ -5,6 +5,7 @@ venv/
 
 # Environment and credentials
 .env
+.env.*
 firebase-credentials.json
 
 # Temporary files
