@@ -1,17 +1,26 @@
 import os
 from pathlib import Path
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
 
 # Firebase configuration
 FIREBASE_CONFIG = {
-    "apiKey": "AIzaSyAnvesyBPkOGXMuyrCPkdstisPKeP5GtTA",
-    "authDomain": "wellness-app-a00a6.firebaseapp.com",
-    "databaseURL": "https://wellness-app-a00a6-default-rtdb.firebaseio.com",
-    "projectId": "wellness-app-a00a6",
-    "storageBucket": "wellness-app-a00a6.firebasestorage.app",
-    "messagingSenderId": "390247680499",
-    "appId": "1:390247680499:web:fb777ff53fe45bc576ea86",
-    "measurementId": "G-7LMES5J5QF"
+    "apiKey": os.getenv("FIREBASE_API_KEY"),
+    "authDomain": os.getenv("FIREBASE_AUTH_DOMAIN"),
+    "databaseURL": os.getenv("FIREBASE_DATABASE_URL"),
+    "projectId": os.getenv("FIREBASE_PROJECT_ID"),
+    "storageBucket": os.getenv("FIREBASE_STORAGE_BUCKET"),
+    "messagingSenderId": os.getenv("FIREBASE_MESSAGING_SENDER_ID"),
+    "appId": os.getenv("FIREBASE_APP_ID"),
+    "measurementId": os.getenv("FIREBASE_MEASUREMENT_ID")
 }
+
+# Validate Firebase config
+for key, value in FIREBASE_CONFIG.items():
+    if value is None:
+        raise ValueError(f"Firebase configuration error: {key} is not set in environment variables")
 
 # File configurations
 TEMP_DIR = Path("temp")  # Only for temporary storage before Firebase upload
