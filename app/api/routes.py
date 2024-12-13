@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import List
 from fastapi import APIRouter, UploadFile, HTTPException, Query, File, Form
 from fastapi.responses import JSONResponse
@@ -11,12 +12,21 @@ import os
 # Set up logging
 logger = logging.getLogger(__name__)
 
+# User ID validation pattern (numbers and hyphens only)
+USER_ID_PATTERN = re.compile(r'^[0-9-]+$')
+
+def validate_user_id(user_id: str) -> bool:
+    """Validate user ID format (only numbers and hyphens allowed)"""
+    if not user_id:
+        return True  # Empty is OK for upload endpoint
+    return bool(USER_ID_PATTERN.match(user_id))
+
 router = APIRouter()
 
 @router.post("/upload")
 async def upload_files(
-    user_id: str = Query(None, description="Optional user ID. If not provided, a new one will be generated"),
-    files: list[UploadFile] = File(..., description="Upload multiple files")
+    user_id: str = Query(None, description="Optional user ID (only numbers and hyphens allowed, e.g., 123456 or 123-456)"),
+    files: List[UploadFile] = File(..., description="Select multiple files by holding Ctrl or Shift")
 ):
     """
     Upload and process multiple files.
@@ -28,6 +38,12 @@ async def upload_files(
     """
     if not files:
         raise HTTPException(status_code=400, detail="No files were uploaded")
+
+    if user_id and not validate_user_id(user_id):
+        raise HTTPException(
+            status_code=400, 
+            detail="Invalid user ID format. Only numbers and hyphens are allowed (e.g., 123456, 123-456, 789-101-112)"
+        )
 
     try:
         results = []
@@ -102,11 +118,27 @@ async def upload_files(
         )
 
 @router.get("/files")
-async def list_files(user_id: str = Query(None, description="Optional user ID to filter files")):
-    """List all files in Firebase Storage"""
+async def list_files(user_id: str = Query(..., description="User ID to filter files (only numbers and hyphens allowed, e.g., 123456 or 123-456)")):
+    """List all files for a specific user"""
+    if not validate_user_id(user_id):
+        return JSONResponse(
+            status_code=400,
+            content={"error": "Invalid user ID format. Only numbers and hyphens are allowed (e.g., 123456, 123-456, 789-101-112)"}
+        )
+
     try:
         # Get Firebase Storage files
-        files = firebase_handler.list_files(f"uploads/{user_id}" if user_id else "uploads/")
+        files = firebase_handler.list_files(f"uploads/{user_id}")
+        
+        if not files:
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "error": f"No files found for user ID: {user_id}",
+                    "files": [],
+                    "count": 0
+                }
+            )
         
         return {
             "files": files,
