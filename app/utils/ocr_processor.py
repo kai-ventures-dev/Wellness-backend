@@ -1,138 +1,245 @@
 import os
-from pathlib import Path
-import docx
-import asyncio
-from typing import Dict, Any
 import pytesseract
 from PIL import Image
 from pdf2image import convert_from_path
-import tempfile
+from docx import Document
+import io
+import logging
+from pathlib import Path
 
-# Set Tesseract CMD path for image and PDF processing only
+# Set up logging
+logger = logging.getLogger(__name__)
+
+# Configure paths
+POPPLER_PATH = r'C:\Program Files\poppler\Library\bin'
 pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
 
-# Set Poppler path for PDF processing
-POPPLER_PATH = r'C:\Program Files\poppler\Library\bin'
-
-def check_poppler_installation():
-    """Check if Poppler is properly installed"""
+def check_dependencies():
+    """Check if required dependencies are properly installed"""
+    # Check Poppler
+    poppler_path = Path(POPPLER_PATH)
+    if not poppler_path.exists() or not (poppler_path / 'pdftoppm.exe').exists():
+        raise Exception(
+            "Poppler is not properly installed. Please install from "
+            "https://github.com/oschwartz10612/poppler-windows/releases/ "
+            "and extract to C:\\Program Files\\poppler"
+        )
+    
+    # Check Tesseract
     try:
-        # Try to find pdftoppm.exe in the Poppler path
-        poppler_exe = Path(POPPLER_PATH) / 'pdftoppm.exe'
-        if not poppler_exe.exists():
-            raise Exception(
-                "Poppler is not properly installed. Please install Poppler from "
-                "https://github.com/oschwartz10612/poppler-windows/releases/ "
-                "and extract it to C:\\Program Files\\poppler"
-            )
+        pytesseract.get_tesseract_version()
     except Exception as e:
-        raise Exception(f"Poppler check failed: {str(e)}")
+        raise Exception(
+            "Tesseract is not properly installed. Please install from "
+            "https://github.com/UB-Mannheim/tesseract/wiki "
+            "and install to C:\\Program Files\\Tesseract-OCR"
+        )
 
-def extract_text_from_docx(file_path: Path) -> str:
-    """Extract text from Word document without using OCR"""
+def extract_text_from_image(image) -> str:
+    """Extract text from a PIL Image object"""
     try:
-        doc = docx.Document(file_path)
+        return pytesseract.image_to_string(image)
+    except Exception as e:
+        logger.error(f"Error extracting text from image: {str(e)}")
+        return ""
+
+def process_pdf(file_path: str) -> dict:
+    """Process PDF file - converts to images and extracts text from each page"""
+    try:
+        # Check dependencies before processing
+        check_dependencies()
         
-        # Extract text from paragraphs
-        text = []
-        for paragraph in doc.paragraphs:
-            if paragraph.text.strip():
-                text.append(paragraph.text)
+        # Convert PDF to images with specified DPI for better quality
+        pages = convert_from_path(
+            file_path,
+            poppler_path=POPPLER_PATH,
+            dpi=300,  # Higher DPI for better quality
+            fmt='jpeg'  # JPEG format for better memory handling
+        )
         
-        # Extract text from tables
+        results = []
+        for i, page in enumerate(pages, 1):
+            # Enhance image before OCR
+            page = page.convert('L')  # Convert to grayscale
+            text = extract_text_from_image(page)
+            
+            if text.strip():
+                results.append({
+                    "page": i,
+                    "type": "text",
+                    "content": text.strip()
+                })
+        
+        if not results:
+            return {"error": "No readable text found in PDF"}
+        
+        return {
+            "type": "pdf",
+            "total_pages": len(pages),
+            "content": results
+        }
+    except Exception as e:
+        logger.error(f"Error processing PDF: {str(e)}")
+        return {"error": f"Failed to process PDF: {str(e)}"}
+
+def process_docx(file_path: str) -> dict:
+    """Process DOCX file - extracts text and handles embedded images"""
+    try:
+        doc = Document(file_path)
+        results = []
+        
+        # Process each paragraph
+        for para in doc.paragraphs:
+            if para.text.strip():
+                results.append({
+                    "type": "text",
+                    "content": para.text.strip()
+                })
+        
+        # Process tables if present
         for table in doc.tables:
             for row in table.rows:
                 for cell in row.cells:
                     if cell.text.strip():
-                        text.append(cell.text)
+                        results.append({
+                            "type": "text",
+                            "content": cell.text.strip()
+                        })
         
-        return "\n".join(text)
-    except Exception as e:
-        raise Exception(f"Failed to read Word document: {str(e)}")
-
-async def process_image_with_ocr(image_path: Path) -> str:
-    """Process image using Tesseract OCR"""
-    try:
-        image = Image.open(image_path)
-        text = pytesseract.image_to_string(image)
-        return text.strip()
-    except Exception as e:
-        raise Exception(f"Failed to process image: {str(e)}")
-
-async def process_pdf_with_ocr(pdf_path: Path) -> str:
-    """Process PDF using pdf2image and Tesseract OCR"""
-    try:
-        # Check Poppler installation before processing
-        check_poppler_installation()
+        # Process images from document
+        temp_dir = Path(file_path).parent / "temp_images"
+        temp_dir.mkdir(exist_ok=True)
         
-        with tempfile.TemporaryDirectory() as temp_dir:
-            try:
-                pages = convert_from_path(
-                    pdf_path,
-                    poppler_path=POPPLER_PATH,
-                    dpi=300,  # Increase DPI for better quality
-                    fmt='jpeg',  # Use JPEG format for better memory usage
-                    thread_count=2  # Use multiple threads for faster processing
-                )
-            except Exception as e:
-                raise Exception(f"PDF conversion failed: {str(e)}")
+        try:
+            # Extract and process embedded images
+            for rel in doc.part.rels.values():
+                if "image" in rel.target_ref:
+                    try:
+                        image_data = rel.target_part.blob
+                        image = Image.open(io.BytesIO(image_data))
+                        
+                        # Convert to RGB if necessary
+                        if image.mode not in ('L', 'RGB'):
+                            image = image.convert('RGB')
+                        
+                        # Extract text from image
+                        image_text = extract_text_from_image(image)
+                        if image_text.strip():
+                            results.append({
+                                "type": "image_text",
+                                "content": image_text.strip()
+                            })
+                    except Exception as img_err:
+                        logger.warning(f"Failed to process embedded image: {str(img_err)}")
+                        continue
+        finally:
+            # Cleanup temp directory
+            if temp_dir.exists():
+                for file in temp_dir.glob("*"):
+                    try:
+                        file.unlink()
+                    except:
+                        pass
+                temp_dir.rmdir()
+        
+        if not results:
+            return {"error": "No content found in document"}
             
-            if not pages:
-                raise Exception("No pages found in PDF")
-            
-            text = ""
-            for i, page in enumerate(pages):
-                try:
-                    page_text = pytesseract.image_to_string(page)
-                    if page_text.strip():
-                        text += f"[Page {i+1}]\n{page_text}\n\n"
-                except Exception as e:
-                    text += f"[Page {i+1} - OCR Failed: {str(e)}]\n\n"
-            
-            return text.strip() if text.strip() else "No readable text found in PDF"
+        return {
+            "type": "docx",
+            "content": results
+        }
     except Exception as e:
-        raise Exception(f"Failed to process PDF: {str(e)}")
+        logger.error(f"Error processing DOCX: {str(e)}")
+        return {"error": f"Failed to process DOCX: {str(e)}"}
 
-async def process_text_file(file_path: Path) -> str:
-    """Process text file by reading its contents"""
+def process_image(file_path: str) -> dict:
+    """Process image file"""
+    try:
+        with Image.open(file_path) as img:
+            # Convert to RGB if necessary
+            if img.mode not in ('L', 'RGB'):
+                img = img.convert('RGB')
+            
+            text = extract_text_from_image(img)
+            if text.strip():
+                return {
+                    "type": "image",
+                    "content": [{
+                        "type": "text",
+                        "content": text.strip()
+                    }]
+                }
+            return {"error": "No text found in image"}
+    except Exception as e:
+        logger.error(f"Error processing image: {str(e)}")
+        return {"error": f"Failed to process image: {str(e)}"}
+
+def process_text(file_path: str) -> dict:
+    """Process text file"""
     try:
         with open(file_path, 'r', encoding='utf-8') as file:
-            return file.read().strip()
+            text = file.read()
+            if text.strip():
+                return {
+                    "type": "text",
+                    "content": [{
+                        "type": "text",
+                        "content": text.strip()
+                    }]
+                }
+            return {"error": "File is empty"}
     except UnicodeDecodeError:
         # Try different encodings if UTF-8 fails
-        encodings = ['latin-1', 'cp1252', 'iso-8859-1']
-        for encoding in encodings:
+        for encoding in ['latin-1', 'cp1252', 'iso-8859-1']:
             try:
                 with open(file_path, 'r', encoding=encoding) as file:
-                    return file.read().strip()
+                    text = file.read()
+                    if text.strip():
+                        return {
+                            "type": "text",
+                            "content": [{
+                                "type": "text",
+                                "content": text.strip()
+                            }]
+                        }
             except UnicodeDecodeError:
                 continue
-        raise Exception("Unable to read text file with supported encodings")
+        return {"error": "Unable to read file with supported encodings"}
     except Exception as e:
-        raise Exception(f"Failed to read text file: {str(e)}")
+        logger.error(f"Error processing text file: {str(e)}")
+        return {"error": f"Failed to process text file: {str(e)}"}
 
-async def process_file(file_path: Path) -> Dict[str, Any]:
-    """Main function to process files based on their extension"""
+async def process_file(file_path: str) -> dict:
+    """
+    Process file based on its extension.
+    Returns structured content including text from both document and embedded images.
+    """
     try:
-        file_ext = file_path.suffix.lower()
+        ext = Path(file_path).suffix.lower()
         
-        # Process each file type with appropriate method
-        if file_ext in ['.doc', '.docx']:
-            text = extract_text_from_docx(file_path)
-        elif file_ext in ['.jpg', '.jpeg', '.png']:
-            text = await process_image_with_ocr(file_path)
-        elif file_ext == '.pdf':
-            text = await process_pdf_with_ocr(file_path)
-        elif file_ext == '.txt':
-            text = await process_text_file(file_path)
+        # Process based on file type
+        if ext in {'.pdf'}:
+            result = process_pdf(file_path)
+        elif ext in {'.docx', '.doc'}:
+            result = process_docx(file_path)
+        elif ext in {'.png', '.jpg', '.jpeg'}:
+            result = process_image(file_path)
+        elif ext == '.txt':
+            result = process_text(file_path)
         else:
-            return {"error": f"Unsupported file type: {file_ext}"}
+            return {"error": f"Unsupported file type: {ext}"}
+
+        # If processing was successful, combine all text content
+        if "error" not in result:
+            all_text = []
+            for item in result["content"]:
+                if isinstance(item, dict) and "content" in item:
+                    all_text.append(item["content"])
+            
+            result["text"] = "\n\n".join(all_text)
         
-        # Check if any text was extracted
-        if not text.strip():
-            return {"error": "No text content found in the document"}
-        
-        return {"text": text.strip()}
-        
+        return result
     except Exception as e:
-        return {"error": str(e)} 
+        logger.error(f"Error processing file: {str(e)}")
+        return {"error": f"Failed to process file: {str(e)}"} 

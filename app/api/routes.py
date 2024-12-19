@@ -67,7 +67,7 @@ async def upload_files(
 
                 try:
                     # Process file with OCR
-                    result = await process_file(temp_path)
+                    result = await process_file(str(temp_path))
                     
                     # Upload to Firebase Storage
                     cloud_path = f"uploads/{current_user_id}/{unique_filename}"
@@ -76,12 +76,26 @@ async def upload_files(
                     # Delete temporary file
                     os.remove(temp_path)
                     
+                    # Extract text from OCR result
+                    extracted_text = ""
+                    if "error" not in result:
+                        if "text" in result:
+                            extracted_text = result["text"]
+                        elif "content" in result:
+                            # Combine text from all content items
+                            text_parts = []
+                            for item in result["content"]:
+                                if isinstance(item, dict) and "content" in item:
+                                    text_parts.append(item["content"])
+                            extracted_text = "\n\n".join(text_parts)
+                    
                     results.append({
                         "filename": file.filename,
                         "saved_as": unique_filename,
-                        "text": result.get("text", ""),
+                        "text": extracted_text,
                         "storage_url": download_url,
-                        "status": "success"
+                        "status": "success",
+                        "ocr_details": result  # Include full OCR details
                     })
                     
                 except Exception as e:
