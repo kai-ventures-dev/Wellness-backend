@@ -15,6 +15,9 @@ import os
 # Set up logging
 logger = logging.getLogger(__name__)
 
+# User ID validation pattern (UUID format)
+USER_ID_PATTERN = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+
 def cleanup_temp_folder(temp_path: Path) -> None:
     """Clean up temporary folder and its contents"""
     try:
@@ -149,7 +152,8 @@ async def upload_files(
                             skipped_files.append(file.filename)
                     
                     # Delete temporary file
-                    os.remove(temp_path)
+                    if temp_path and Path(temp_path).exists():
+                        os.remove(temp_path)
                     
                 except Exception as e:
                     # Clean up temporary file in case of error
