@@ -7,6 +7,7 @@ from ..core.firebase import firebase_handler
 from ..core.file_processor import save_temp_file, generate_unique_filename
 from ..utils.validators import validate_file
 from ..utils.ocr_processor import process_file
+from ..utils.lab_analyzer import lab_analyzer
 import os
 
 # Set up logging
@@ -21,6 +22,43 @@ def validate_user_id(user_id: str) -> bool:
         return True  # Empty is OK for upload endpoint
     return bool(USER_ID_PATTERN.match(user_id))
 
+def has_medical_data(text: str) -> bool:
+    """Check if the text contains medical lab results or healthcare-related data"""
+    # Lab results indicators
+    lab_indicators = [
+        'TEST RESULTS:', 'LABORATORY REPORT', 'LAB RESULTS', 
+        'BLOOD TEST', 'URINALYSIS', 'CHEMISTRY', 'HEMATOLOGY',
+        'mg/dL', 'mmol/L', 'NORMAL RANGE', 'REFERENCE RANGE',
+        'WBC', 'RBC', 'HGB', 'HCT', 'GLUCOSE', 'CHOLESTEROL',
+        'TRIGLYCERIDES', 'HDL', 'LDL', 'CREATININE', 'BUN'
+    ]
+    
+    # Healthcare and prescription indicators
+    healthcare_indicators = [
+        'PRESCRIPTION', 'RX:', 'DIAGNOSIS:', 'MEDICAL REPORT',
+        'DOCTOR\'S NOTE', 'CLINICAL SUMMARY', 'PATIENT HISTORY',
+        'PHYSICAL EXAMINATION', 'TREATMENT PLAN', 'MEDICATION',
+        'DOSAGE:', 'CHIEF COMPLAINT', 'VITAL SIGNS', 'SYMPTOMS',
+        'FOLLOW-UP', 'ASSESSMENT', 'MEDICAL RECORD', 'CLINIC',
+        'HOSPITAL', 'PHYSICIAN', 'DR.', 'M.D.', 'HEALTHCARE',
+        'PATIENT NAME:', 'DOB:', 'DATE OF BIRTH', 'ALLERGIES:',
+        'PROGRESS NOTE', 'CONSULTATION NOTE', 'REFERRAL'
+    ]
+    
+    text_lower = text.lower()
+    
+    # Check for both lab results and healthcare indicators
+    has_lab_data = any(indicator.lower() in text_lower for indicator in lab_indicators)
+    has_healthcare_data = any(indicator.lower() in text_lower for indicator in healthcare_indicators)
+    
+    # Log what type of medical data was found
+    if has_lab_data:
+        logger.info("Lab results data detected in the document")
+    if has_healthcare_data:
+        logger.info("Healthcare-related data detected in the document")
+    
+    return has_lab_data or has_healthcare_data
+
 router = APIRouter()
 
 @router.post("/upload")
@@ -30,11 +68,6 @@ async def upload_files(
 ):
     """
     Upload and process multiple files.
-    
-    - Click 'Try it out'
-    - Click 'Choose Files' button
-    - Hold Ctrl (or Shift) to select multiple files
-    - Click 'Execute' to upload
     """
     if not files:
         raise HTTPException(status_code=400, detail="No files were uploaded")
@@ -46,9 +79,13 @@ async def upload_files(
         )
 
     try:
-        results = []
         first_user_id = None
+        combined_text = []
+        cloud_paths = []
+        skipped_files = []
+        medical_files = []
 
+        # First, process all files and collect their text
         for file in files:
             try:
                 logger.info(f"Processing file: {file.filename}")
@@ -67,62 +104,74 @@ async def upload_files(
 
                 try:
                     # Process file with OCR
-                    result = await process_file(str(temp_path))
-                    
-                    # Upload to Firebase Storage
-                    cloud_path = f"uploads/{current_user_id}/{unique_filename}"
-                    download_url = firebase_handler.upload_file(str(temp_path), cloud_path)
-                    
-                    # Delete temporary file
-                    os.remove(temp_path)
-                    
+                    ocr_result = await process_file(str(temp_path))
+
                     # Extract text from OCR result
                     extracted_text = ""
-                    if "error" not in result:
-                        if "text" in result:
-                            extracted_text = result["text"]
-                        elif "content" in result:
+                    if "error" not in ocr_result:
+                        if "text" in ocr_result:
+                            extracted_text = ocr_result["text"]
+                        elif "content" in ocr_result:
                             # Combine text from all content items
                             text_parts = []
-                            for item in result["content"]:
+                            for item in ocr_result["content"]:
                                 if isinstance(item, dict) and "content" in item:
                                     text_parts.append(item["content"])
                             extracted_text = "\n\n".join(text_parts)
                     
-                    results.append({
-                        "filename": file.filename,
-                        "saved_as": unique_filename,
-                        "text": extracted_text,
-                        "storage_url": download_url,
-                        "status": "success",
-                        "ocr_details": result  # Include full OCR details
-                    })
+                    if extracted_text:
+                        # Check if the file contains medical data
+                        if has_medical_data(extracted_text):
+                            combined_text.append(extracted_text)
+                            
+                            # Upload to Firebase Storage only if medical data is found
+                            cloud_path = f"uploads/{current_user_id}/{unique_filename}"
+                            download_url = firebase_handler.upload_file(str(temp_path), cloud_path)
+                            cloud_paths.append({
+                                "filename": file.filename,
+                                "saved_as": unique_filename,
+                                "storage_url": download_url
+                            })
+                            medical_files.append(file.filename)
+                        else:
+                            skipped_files.append(file.filename)
+                    
+                    # Delete temporary file
+                    os.remove(temp_path)
                     
                 except Exception as e:
                     # Clean up temporary file in case of error
                     if temp_path.exists():
                         os.remove(temp_path)
-                    
-                    results.append({
-                        "filename": file.filename,
-                        "error": str(e),
-                        "status": "error"
-                    })
+                    logger.error(f"Error processing file {file.filename}: {str(e)}")
+                    skipped_files.append(file.filename)
                     
             except Exception as e:
-                results.append({
-                    "filename": file.filename,
-                    "error": str(e),
-                    "status": "error"
-                })
+                logger.error(f"Error handling file {file.filename}: {str(e)}")
+                skipped_files.append(file.filename)
 
-        return {
-            "user_id": first_user_id,
-            "total_files": len(files),
-            "successful": len([r for r in results if r["status"] == "success"]),
-            "failed": len([r for r in results if r["status"] == "error"]),
-            "results": results
-        }
+        # Now analyze the combined text
+        if combined_text:
+            merged_text = "\n\n=== Next Document ===\n\n".join(combined_text)
+            analysis_result = lab_analyzer.analyze_text(merged_text)
+            
+            return {
+                "user_id": first_user_id,
+                "total_files": len(files),
+                "medical_files": medical_files,
+                "skipped_files": skipped_files,
+                "files": cloud_paths,
+                "analysis": analysis_result
+            }
+        else:
+            return {
+                "user_id": first_user_id,
+                "total_files": len(files),
+                "medical_files": [],
+                "skipped_files": skipped_files,
+                "files": cloud_paths,
+                "message": "No medical data found in the uploaded files"
+            }
             
     except Exception as e:
         logger.error(f"Unexpected error: {str(e)}", exc_info=True)

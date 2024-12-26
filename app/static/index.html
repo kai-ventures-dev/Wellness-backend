@@ -3,19 +3,23 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>File Upload Test</title>
+    <title>Lab Results Upload & Analysis</title>
     <style>
         body {
             font-family: Arial, sans-serif;
-            max-width: 800px;
+            max-width: 1200px;
             margin: 20px auto;
             padding: 20px;
+            background-color: #f5f5f5;
         }
         .upload-container {
             border: 2px dashed #ccc;
             padding: 20px;
             text-align: center;
             margin-bottom: 20px;
+            background-color: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
         }
         .file-input {
             margin: 10px 0;
@@ -37,39 +41,244 @@
         }
         .result {
             margin-top: 20px;
-            padding: 10px;
+            padding: 20px;
             border: 1px solid #ddd;
-            border-radius: 4px;
+            border-radius: 8px;
             display: none;
+            background-color: white;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
         }
         .error {
-            color: red;
+            color: #d32f2f;
             margin-top: 10px;
+            padding: 10px;
+            background-color: #ffebee;
+            border-radius: 4px;
         }
         .success {
-            color: green;
+            color: #2e7d32;
+            background-color: #e8f5e9;
+            padding: 10px;
+            border-radius: 4px;
         }
         .loading {
             display: none;
             margin: 10px 0;
+            color: #666;
         }
         pre {
-            white-space: pre-wrap;       /* Since CSS 2.1 */
-            white-space: -moz-pre-wrap;  /* Mozilla */
-            white-space: -pre-wrap;      /* Opera 4-6 */
-            white-space: -o-pre-wrap;    /* Opera 7 */
-            word-wrap: break-word;       /* Internet Explorer 5.5+ */
+            white-space: pre-wrap;
+            word-wrap: break-word;
             max-width: 100%;
             overflow-x: auto;
-            background-color: #f5f5f5;
+            background-color: #f8f9fa;
             padding: 15px;
             border-radius: 4px;
+            border: 1px solid #e9ecef;
+        }
+        .lab-results {
+            margin-top: 20px;
+            padding: 20px;
+            background-color: #fff;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .lab-results h3 {
+            color: #2196F3;
+            margin-bottom: 15px;
+            font-size: 1.2em;
+        }
+        .lab-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 20px;
+            background-color: #fff;
+        }
+        .lab-table th, .lab-table td {
+            padding: 12px;
+            text-align: left;
+            border: 1px solid #e0e0e0;
+        }
+        .lab-table th {
+            background-color: #f5f5f5;
+            font-weight: 600;
+            color: #333;
+        }
+        .lab-table tr:nth-child(even) {
+            background-color: #fafafa;
+        }
+        .lab-status {
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-weight: 500;
+        }
+        .status-normal {
+            background-color: #e8f5e9;
+            color: #2e7d32;
+        }
+        .status-high {
+            background-color: #ffebee;
+            color: #c62828;
+        }
+        .status-low {
+            background-color: #e3f2fd;
+            color: #1565c0;
+        }
+        .status-critical {
+            background-color: #ff5252;
+            color: white;
+            font-weight: bold;
+        }
+        .summary-section {
+            margin-top: 20px;
+            padding: 15px;
+            background-color: #f8f9fa;
+            border-radius: 4px;
+            border-left: 4px solid #2196F3;
+        }
+        .summary-section h4 {
+            color: #2196F3;
+            margin-bottom: 10px;
+        }
+        .summary-section ul {
+            margin: 0;
+            padding-left: 20px;
+        }
+        .summary-section li {
+            margin-bottom: 5px;
+        }
+        .file-info {
+            margin-bottom: 30px;
+            padding: 15px;
+            background-color: #e3f2fd;
+            border-radius: 4px;
+        }
+        .spinner {
+            display: inline-block;
+            width: 20px;
+            height: 20px;
+            border: 3px solid #f3f3f3;
+            border-top: 3px solid #3498db;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-right: 10px;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        .timing-info {
+            background-color: #f8f9fa;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            border-left: 4px solid #2196F3;
+        }
+
+        .timing-info h4 {
+            color: #2196F3;
+            margin: 0 0 10px 0;
+        }
+
+        .timing-info ul {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+        }
+
+        .timing-info li {
+            margin: 5px 0;
+            color: #666;
+            font-family: monospace;
+            font-size: 0.9em;
+        }
+
+        .timing-info li:before {
+            content: "⏱️";
+            margin-right: 8px;
+        }
+
+        .extracted-text {
+            margin-top: 20px;
+            padding: 20px;
+            background-color: #fff;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+
+        .extracted-text h3 {
+            color: #2196F3;
+            margin-bottom: 15px;
+        }
+
+        .text-content {
+            background-color: #f8f9fa;
+            padding: 15px;
+            border-radius: 4px;
+            border: 1px solid #e9ecef;
+        }
+
+        .text-content pre {
+            white-space: pre-wrap;
+            word-wrap: break-word;
+            margin: 0;
+            font-family: monospace;
+            font-size: 14px;
+            line-height: 1.5;
+            color: #333;
+        }
+
+        .processed-files, .skipped-files {
+            margin: 10px 0;
+            padding: 10px;
+            border-radius: 4px;
+        }
+
+        .processed-files {
+            background-color: #e8f5e9;
+            border-left: 4px solid #2e7d32;
+        }
+
+        .skipped-files {
+            background-color: #fff3e0;
+            border-left: 4px solid #ef6c00;
+        }
+
+        .processed-files h5, .skipped-files h5 {
+            margin: 0 0 10px 0;
+            color: #333;
+        }
+
+        .processed-files ul, .skipped-files ul {
+            margin: 0;
+            padding-left: 20px;
+        }
+
+        .processed-files li, .skipped-files li {
+            margin: 5px 0;
+        }
+
+        .stored-file {
+            margin: 10px 0;
+            padding: 10px;
+            background-color: #e3f2fd;
+            border-radius: 4px;
+            border-left: 4px solid #1976d2;
+        }
+
+        .message {
+            margin: 10px 0;
+            padding: 15px;
+            background-color: #e8eaf6;
+            border-radius: 4px;
+            border-left: 4px solid #3f51b5;
+            color: #333;
         }
     </style>
 </head>
 <body>
     <div class="upload-container">
-        <h2>File Upload Test</h2>
+        <h2>Lab Results Upload & Analysis</h2>
         <form id="uploadForm">
             <div class="file-input">
                 <input type="file" id="files" name="files" multiple accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.txt">
@@ -78,16 +287,193 @@
                 <input type="text" id="userId" name="user_id" placeholder="User ID (optional)">
             </div>
             <button type="submit" class="upload-btn" id="uploadBtn">Upload Files</button>
-            <div id="loading" class="loading">Uploading files...</div>
+            <div id="loading" class="loading">
+                <div class="spinner"></div>
+                Processing files and analyzing lab results...
+            </div>
         </form>
     </div>
 
     <div id="result" class="result">
         <h3>Upload Results:</h3>
-        <pre id="resultContent"></pre>
+        <div id="resultContent"></div>
     </div>
 
     <script>
+        function formatLabResults(analysis) {
+            if (!analysis || analysis.error) {
+                return `<div class="error">Failed to analyze lab results: ${analysis?.error || 'Unknown error'}</div>`;
+            }
+
+            // Split into main sections
+            const sections = analysis.analysis.split('\n\n');
+            let html = '<div class="lab-results">';
+            
+            // Check if the text contains any lab results sections
+            const hasLabResults = sections.some(section => 
+                section.startsWith('TEST RESULTS:') || 
+                section.startsWith('ABNORMAL VALUES:') || 
+                section.startsWith('SUMMARY:')
+            );
+
+            if (!hasLabResults) {
+                // If no lab results found, display the extracted text
+                html += `
+                    <div class="extracted-text">
+                        <h3>Extracted Text</h3>
+                        <div class="text-content">
+                            <pre>${analysis.analysis}</pre>
+                        </div>
+                    </div>
+                `;
+                html += '</div>';
+                return html;
+            }
+            
+            sections.forEach(section => {
+                if (!section.trim()) return; // Skip empty sections
+                
+                const lines = section.split('\n').filter(line => line.trim());
+                if (lines.length === 0) return; // Skip if no lines after filtering
+                
+                const sectionTitle = lines[0].trim();
+
+                switch(sectionTitle) {
+                    case 'TEST RESULTS:':
+                        if (lines.length > 1) { // Only format if there are actual results
+                            html += formatTestResultsTable(lines);
+                        }
+                        break;
+                    case 'ABNORMAL VALUES:':
+                        if (lines.length > 1) { // Only format if there are actual results
+                            html += formatAbnormalValuesTable(lines);
+                        }
+                        break;
+                    case 'SUMMARY:':
+                        if (lines.length > 1) { // Only format if there are actual points
+                            html += formatSummarySection(lines);
+                        }
+                        break;
+                }
+            });
+
+            html += '</div>';
+            return html;
+        }
+
+        function formatTestResultsTable(lines) {
+            // Skip if only header line is present
+            if (lines.length <= 1) return '';
+            
+            let html = '<div class="results-section">';
+            html += '<h3>Test Results</h3>';
+            html += '<table class="lab-table">';
+
+            // Add fixed headers
+            html += `
+                <tr>
+                    <th>Test Name</th>
+                    <th>Value</th>
+                    <th>Units</th>
+                    <th>Reference Range</th>
+                    <th>Status</th>
+                </tr>`;
+
+            // Add data rows (skip first line - title)
+            let hasData = false;
+            for (let i = 1; i < lines.length; i++) {
+                const line = lines[i].trim();
+                if (!line || !line.includes('|') || line.includes('[') || line.includes('Test Name |')) continue;
+
+                const cells = line.split('|').map(c => c.trim());
+                if (cells.length < 5) continue;
+
+                hasData = true;
+                const [testName, value, units, range, status] = cells;
+                const statusClass = getStatusClass(status);
+
+                html += `
+                    <tr>
+                        <td>${testName}</td>
+                        <td>${value}</td>
+                        <td>${units}</td>
+                        <td>${range}</td>
+                        <td><span class="lab-status ${statusClass}">${status}</span></td>
+                    </tr>
+                `;
+            }
+
+            html += '</table></div>';
+            return hasData ? html : ''; // Only return if we actually added data rows
+        }
+
+        function formatAbnormalValuesTable(lines) {
+            if (lines.length <= 2) return ''; // No abnormal values
+
+            let html = '<div class="abnormal-section">';
+            html += '<h3>Abnormal Values</h3>';
+            html += '<table class="lab-table">';
+
+            // Add fixed headers
+            html += `
+                <tr>
+                    <th>Test Name</th>
+                    <th>Value</th>
+                    <th>Units</th>
+                    <th>Status</th>
+                </tr>`;
+
+            // Add data rows (skip first line - title)
+            for (let i = 1; i < lines.length; i++) {
+                const line = lines[i];
+                if (!line.includes('|') || line.includes('Test Name |')) continue; // Skip header row and non-data rows
+
+                const cells = line.split('|').map(c => c.trim());
+                if (cells.length < 4) continue;
+
+                const [testName, value, units, status] = cells;
+                const statusClass = getStatusClass(status);
+
+                html += `
+                    <tr>
+                        <td>${testName}</td>
+                        <td>${value}</td>
+                        <td>${units}</td>
+                        <td><span class="lab-status ${statusClass}">${status}</span></td>
+                    </tr>
+                `;
+            }
+
+            html += '</table></div>';
+            return html;
+        }
+
+        function formatSummarySection(lines) {
+            let html = '<div class="summary-section">';
+            html += '<h3>Summary</h3><ul>';
+
+            // Start from index 1 to skip the "SUMMARY:" title
+            for (let i = 1; i < lines.length; i++) {
+                const line = lines[i].trim();
+                if (line.startsWith('-')) {
+                    const content = line.substring(1).trim();
+                    html += `<li>${content}</li>`;
+                }
+            }
+
+            html += '</ul></div>';
+            return html;
+        }
+
+        function getStatusClass(status) {
+            status = status.toLowerCase();
+            if (status.includes('normal')) return 'status-normal';
+            if (status.includes('high')) return 'status-high';
+            if (status.includes('low')) return 'status-low';
+            if (status.includes('critical')) return 'status-critical';
+            return '';
+        }
+
         document.getElementById('uploadForm').addEventListener('submit', async (e) => {
             e.preventDefault();
             
@@ -118,30 +504,91 @@
             resultDiv.style.display = 'none';
 
             try {
-                console.log('Sending request to server...');
                 const response = await fetch(url, {
                     method: 'POST',
                     body: formData
                 });
 
-                console.log('Response received:', response.status);
                 const result = await response.json();
-                console.log('Response data:', result);
                 
                 // Display result
                 resultDiv.style.display = 'block';
-                resultContent.innerHTML = JSON.stringify(result, null, 2);
                 
+                let html = '';
                 if (response.ok) {
-                    resultContent.className = 'success';
+                    if (result.error) {
+                        html = `<div class="error">${result.error}</div>`;
+                    } else {
+                        html = `
+                            <div class="file-info">
+                                <h4>Upload Summary</h4>
+                                <p>User ID: ${result.user_id}</p>
+                                <p>Total Files: ${result.total_files}</p>
+                                ${result.medical_files.length > 0 ? `
+                                    <div class="processed-files">
+                                        <h5>Processed Medical Files:</h5>
+                                        <ul>
+                                            ${result.medical_files.map(filename => `<li>${filename}</li>`).join('')}
+                                        </ul>
+                                    </div>
+                                ` : ''}
+                                ${result.skipped_files.length > 0 ? `
+                                    <div class="skipped-files">
+                                        <h5>Skipped Files (No Medical Data):</h5>
+                                        <ul>
+                                            ${result.skipped_files.map(filename => `<li>${filename}</li>`).join('')}
+                                        </ul>
+                                    </div>
+                                ` : ''}
+                                ${result.files.map(file => `
+                                    <div class="stored-file">
+                                        <p>Stored File: ${file.filename} (Saved as: ${file.saved_as})</p>
+                                        <p>Storage URL: <a href="${file.storage_url}" target="_blank">${file.storage_url}</a></p>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        `;
+
+                        if (result.analysis && result.analysis.status === 'success') {
+                            html += formatLabResults(result.analysis);
+                        } else if (result.analysis && result.analysis.error) {
+                            html += `<div class="error">Analysis Error: ${result.analysis.error}</div>`;
+                        } else if (result.message) {
+                            html += `<div class="message">${result.message}</div>`;
+                        }
+                    }
                 } else {
-                    resultContent.className = 'error';
+                    console.error('Server error:', result);
+                    html = `<div class="error">
+                        Server Error: ${result.error || 'Unknown error occurred'}
+                        <br><br>
+                        Please check the following:
+                        <ul>
+                            <li>File format is supported (.pdf, .jpg, .jpeg, .png, .doc, .docx, .txt)</li>
+                            <li>File size is within limits</li>
+                            <li>User ID format is valid (if provided)</li>
+                        </ul>
+                    </div>`;
                 }
+                
+                resultContent.innerHTML = html;
+                
             } catch (error) {
                 console.error('Error during upload:', error);
                 resultDiv.style.display = 'block';
-                resultContent.className = 'error';
-                resultContent.innerHTML = `Error: ${error.message}\n\nDetails:\n- Check if server is running\n- Check browser console for more details`;
+                resultContent.innerHTML = `
+                    <div class="error">
+                        Error: ${error.message}
+                        <br><br>
+                        Please try the following:
+                        <ul>
+                            <li>Check if the server is running</li>
+                            <li>Verify your internet connection</li>
+                            <li>Try uploading a smaller file</li>
+                            <li>Check browser console for more details</li>
+                        </ul>
+                    </div>
+                `;
             } finally {
                 // Hide loading state
                 uploadBtn.disabled = false;

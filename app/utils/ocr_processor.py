@@ -6,6 +6,7 @@ from docx import Document
 import io
 import logging
 from pathlib import Path
+import time
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -215,6 +216,7 @@ async def process_file(file_path: str) -> dict:
     Process file based on its extension.
     Returns structured content including text from both document and embedded images.
     """
+    start_time = time.time()
     try:
         ext = Path(file_path).suffix.lower()
         
@@ -239,7 +241,14 @@ async def process_file(file_path: str) -> dict:
             
             result["text"] = "\n\n".join(all_text)
         
+        end_time = time.time()
+        duration = end_time - start_time
+        logger.info(f"🕒 Text Extraction Time: {duration:.2f} seconds")
+        
         return result
     except Exception as e:
+        end_time = time.time()
+        duration = end_time - start_time
         logger.error(f"Error processing file: {str(e)}")
+        logger.info(f"🕒 Text Extraction Time (failed): {duration:.2f} seconds")
         return {"error": f"Failed to process file: {str(e)}"} 

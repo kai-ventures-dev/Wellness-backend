@@ -9,3 +9,11 @@ firebase-admin==6.2.0
 Pyrebase4==4.7.1
 python-dotenv==1.0.0 
 python-docx
+langchain>=0.1.0
+langchain-community>=0.0.10
+langchain-openai>=0.0.2
+openai>=1.6.1
+flask
+flask-cors
+faiss-cpu
+requests>=2.31.0
