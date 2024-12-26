@@ -3,7 +3,8 @@ import logging
 from typing import Dict, List, Set
 from langchain_openai import ChatOpenAI
 from langchain.prompts import ChatPromptTemplate
-from langchain.chains import LLMChain
+# from langchain.chains import LLMChain
+from langchain_core.output_parsers import StrOutputParser
 from dotenv import load_dotenv
 import time
 
@@ -60,10 +61,7 @@ class LabAnalyzer:
         self.prompt = ChatPromptTemplate.from_template(template)
         
         # Create the chain
-        self.chain = LLMChain(
-            llm=self.chat_model,
-            prompt=self.prompt
-        )
+        self.chain = self.prompt | self.chat_model | StrOutputParser()
 
     def analyze_text(self, text: str) -> Dict:
         """
@@ -75,7 +73,7 @@ class LabAnalyzer:
             print("\n=== Processing Lab Results ===")
             # Run the chain to get initial analysis
             gpt_start_time = time.time()
-            result = self.chain.run(text=text)
+            result = self.chain.invoke({"text":text})
             gpt_end_time = time.time()
             gpt_duration = gpt_end_time - gpt_start_time
             print(f"🤖 GPT Analysis Time: {gpt_duration:.2f} seconds")

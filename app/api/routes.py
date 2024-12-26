@@ -1,5 +1,7 @@
 import logging
 import re
+import shutil
+from pathlib import Path
 from typing import List
 from fastapi import APIRouter, UploadFile, HTTPException, Query, File, Form
 from fastapi.responses import JSONResponse
@@ -13,11 +15,20 @@ import os
 # Set up logging
 logger = logging.getLogger(__name__)
 
-# User ID validation pattern (numbers and hyphens only)
-USER_ID_PATTERN = re.compile(r'^[0-9-]+$')
+def cleanup_temp_folder(temp_path: Path) -> None:
+    """Clean up temporary folder and its contents"""
+    try:
+        if temp_path.exists():
+            # Get the parent temp directory
+            temp_dir = temp_path.parent
+            # Remove the temp directory and all its contents
+            shutil.rmtree(temp_dir)
+            logger.info(f"Successfully cleaned up temp directory: {temp_dir}")
+    except Exception as e:
+        logger.error(f"Error cleaning up temp directory: {str(e)}")
 
 def validate_user_id(user_id: str) -> bool:
-    """Validate user ID format (only numbers and hyphens allowed)"""
+    """Validate user ID format (UUID format or numbers and hyphens allowed)"""
     if not user_id:
         return True  # Empty is OK for upload endpoint
     return bool(USER_ID_PATTERN.match(user_id))
@@ -63,7 +74,7 @@ router = APIRouter()
 
 @router.post("/upload")
 async def upload_files(
-    user_id: str = Query(None, description="Optional user ID (only numbers and hyphens allowed, e.g., 123456 or 123-456)"),
+    user_id: str = Query(None, description="Optional user ID (UUID format, e.g., d1677f8f-2f4d-410d-a17e-c2ea37b35d9a)"),
     files: List[UploadFile] = File(..., description="Select multiple files by holding Ctrl or Shift")
 ):
     """
@@ -75,9 +86,10 @@ async def upload_files(
     if user_id and not validate_user_id(user_id):
         raise HTTPException(
             status_code=400, 
-            detail="Invalid user ID format. Only numbers and hyphens are allowed (e.g., 123456, 123-456, 789-101-112)"
+            detail="Invalid user ID format. User ID should be in UUID format (e.g., d1677f8f-2f4d-410d-a17e-c2ea37b35d9a)"
         )
 
+    temp_path = None  # Initialize temp_path variable
     try:
         first_user_id = None
         combined_text = []
@@ -141,7 +153,7 @@ async def upload_files(
                     
                 except Exception as e:
                     # Clean up temporary file in case of error
-                    if temp_path.exists():
+                    if temp_path and Path(temp_path).exists():
                         os.remove(temp_path)
                     logger.error(f"Error processing file {file.filename}: {str(e)}")
                     skipped_files.append(file.filename)
@@ -155,7 +167,7 @@ async def upload_files(
             merged_text = "\n\n=== Next Document ===\n\n".join(combined_text)
             analysis_result = lab_analyzer.analyze_text(merged_text)
             
-            return {
+            response_data = {
                 "user_id": first_user_id,
                 "total_files": len(files),
                 "medical_files": medical_files,
@@ -164,7 +176,7 @@ async def upload_files(
                 "analysis": analysis_result
             }
         else:
-            return {
+            response_data = {
                 "user_id": first_user_id,
                 "total_files": len(files),
                 "medical_files": [],
@@ -172,8 +184,18 @@ async def upload_files(
                 "files": cloud_paths,
                 "message": "No medical data found in the uploaded files"
             }
+
+        # Clean up temp folder before returning
+        if temp_path:
+            cleanup_temp_folder(Path(temp_path))
+            
+        return response_data
             
     except Exception as e:
+        # Clean up temp folder in case of error
+        if temp_path:
+            cleanup_temp_folder(Path(temp_path))
+            
         logger.error(f"Unexpected error: {str(e)}", exc_info=True)
         return JSONResponse(
             status_code=500,
@@ -181,12 +203,12 @@ async def upload_files(
         )
 
 @router.get("/files")
-async def list_files(user_id: str = Query(..., description="User ID to filter files (only numbers and hyphens allowed, e.g., 123456 or 123-456)")):
+async def list_files(user_id: str = Query(..., description="User ID to filter files (UUID format, e.g., d1677f8f-2f4d-410d-a17e-c2ea37b35d9a)")):
     """List all files for a specific user"""
     if not validate_user_id(user_id):
         return JSONResponse(
             status_code=400,
-            content={"error": "Invalid user ID format. Only numbers and hyphens are allowed (e.g., 123456, 123-456, 789-101-112)"}
+            content={"error": "Invalid user ID format. User ID should be in UUID format (e.g., d1677f8f-2f4d-410d-a17e-c2ea37b35d9a)"}
         )
 
     try:
