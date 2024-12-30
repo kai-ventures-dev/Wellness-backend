@@ -305,53 +305,32 @@
                 return `<div class="error">Failed to analyze lab results: ${analysis?.error || 'Unknown error'}</div>`;
             }
 
-            // Split into main sections
-            const sections = analysis.analysis.split('\n\n');
+            const content = analysis.content[0].content;
+            const sections = content.split('\n\n');
             let html = '<div class="lab-results">';
             
-            // Check if the text contains any lab results sections
-            const hasLabResults = sections.some(section => 
-                section.startsWith('TEST RESULTS:') || 
-                section.startsWith('ABNORMAL VALUES:') || 
-                section.startsWith('SUMMARY:')
-            );
-
-            if (!hasLabResults) {
-                // If no lab results found, display the extracted text
-                html += `
-                    <div class="extracted-text">
-                        <h3>Extracted Text</h3>
-                        <div class="text-content">
-                            <pre>${analysis.analysis}</pre>
-                        </div>
-                    </div>
-                `;
-                html += '</div>';
-                return html;
-            }
-            
             sections.forEach(section => {
-                if (!section.trim()) return; // Skip empty sections
+                if (!section.trim()) return;
                 
                 const lines = section.split('\n').filter(line => line.trim());
-                if (lines.length === 0) return; // Skip if no lines after filtering
+                if (lines.length === 0) return;
                 
                 const sectionTitle = lines[0].trim();
-
+                
                 switch(sectionTitle) {
                     case 'TEST RESULTS:':
-                        if (lines.length > 1) { // Only format if there are actual results
-                            html += formatTestResultsTable(lines);
+                        if (lines.length > 1 && lines.some(line => line.includes('|'))) {
+                            html += formatTestResultsTable(lines.slice(1));
                         }
                         break;
                     case 'ABNORMAL VALUES:':
-                        if (lines.length > 1) { // Only format if there are actual results
-                            html += formatAbnormalValuesTable(lines);
+                        if (lines.length > 1) {
+                            html += formatAbnormalValues(lines.slice(1));
                         }
                         break;
                     case 'SUMMARY:':
-                        if (lines.length > 1) { // Only format if there are actual points
-                            html += formatSummarySection(lines);
+                        if (lines.length > 1) {
+                            html += formatSummary(lines.slice(1));
                         }
                         break;
                 }
@@ -362,14 +341,9 @@
         }
 
         function formatTestResultsTable(lines) {
-            // Skip if only header line is present
-            if (lines.length <= 1) return '';
-            
             let html = '<div class="results-section">';
             html += '<h3>Test Results</h3>';
             html += '<table class="lab-table">';
-
-            // Add fixed headers
             html += `
                 <tr>
                     <th>Test Name</th>
@@ -379,99 +353,118 @@
                     <th>Status</th>
                 </tr>`;
 
-            // Add data rows (skip first line - title)
-            let hasData = false;
-            for (let i = 1; i < lines.length; i++) {
-                const line = lines[i].trim();
-                if (!line || !line.includes('|') || line.includes('[') || line.includes('Test Name |')) continue;
-
-                const cells = line.split('|').map(c => c.trim());
-                if (cells.length < 5) continue;
-
-                hasData = true;
-                const [testName, value, units, range, status] = cells;
-                const statusClass = getStatusClass(status);
-
-                html += `
-                    <tr>
-                        <td>${testName}</td>
-                        <td>${value}</td>
-                        <td>${units}</td>
-                        <td>${range}</td>
-                        <td><span class="lab-status ${statusClass}">${status}</span></td>
-                    </tr>
-                `;
-            }
-
-            html += '</table></div>';
-            return hasData ? html : ''; // Only return if we actually added data rows
-        }
-
-        function formatAbnormalValuesTable(lines) {
-            if (lines.length <= 2) return ''; // No abnormal values
-
-            let html = '<div class="abnormal-section">';
-            html += '<h3>Abnormal Values</h3>';
-            html += '<table class="lab-table">';
-
-            // Add fixed headers
-            html += `
-                <tr>
-                    <th>Test Name</th>
-                    <th>Value</th>
-                    <th>Units</th>
-                    <th>Status</th>
-                </tr>`;
-
-            // Add data rows (skip first line - title)
-            for (let i = 1; i < lines.length; i++) {
-                const line = lines[i];
-                if (!line.includes('|') || line.includes('Test Name |')) continue; // Skip header row and non-data rows
-
-                const cells = line.split('|').map(c => c.trim());
-                if (cells.length < 4) continue;
-
-                const [testName, value, units, status] = cells;
-                const statusClass = getStatusClass(status);
-
-                html += `
-                    <tr>
-                        <td>${testName}</td>
-                        <td>${value}</td>
-                        <td>${units}</td>
-                        <td><span class="lab-status ${statusClass}">${status}</span></td>
-                    </tr>
-                `;
-            }
+            lines.forEach(line => {
+                const parts = line.split('|').map(part => part.trim());
+                if (parts.length >= 5) {
+                    html += `
+                        <tr>
+                            <td>${parts[0]}</td>
+                            <td>${parts[1]}</td>
+                            <td>${parts[2]}</td>
+                            <td>${parts[3]}</td>
+                            <td>${parts[4]}</td>
+                        </tr>`;
+                }
+            });
 
             html += '</table></div>';
             return html;
         }
 
-        function formatSummarySection(lines) {
-            let html = '<div class="summary-section">';
-            html += '<h3>Summary</h3><ul>';
-
-            // Start from index 1 to skip the "SUMMARY:" title
-            for (let i = 1; i < lines.length; i++) {
-                const line = lines[i].trim();
+        function formatAbnormalValues(lines) {
+            let html = '<div class="abnormal-section mt-4">';
+            html += '<h3>Abnormal Values</h3>';
+            html += '<ul class="abnormal-list">';
+            
+            lines.forEach(line => {
                 if (line.startsWith('-')) {
-                    const content = line.substring(1).trim();
-                    html += `<li>${content}</li>`;
+                    html += `<li>${line.substring(1).trim()}</li>`;
                 }
-            }
-
+            });
+            
             html += '</ul></div>';
             return html;
         }
 
-        function getStatusClass(status) {
-            status = status.toLowerCase();
-            if (status.includes('normal')) return 'status-normal';
-            if (status.includes('high')) return 'status-high';
-            if (status.includes('low')) return 'status-low';
-            if (status.includes('critical')) return 'status-critical';
-            return '';
+        function formatSummary(lines) {
+            let html = '<div class="summary-section mt-4">';
+            html += '<h3>Summary</h3>';
+            html += '<div class="summary-content">';
+            
+            lines.forEach(line => {
+                if (line.startsWith('-')) {
+                    html += `<p>${line.substring(1).trim()}</p>`;
+                }
+            });
+            
+            html += '</div></div>';
+            return html;
+        }
+
+        function displayResults(results) {
+            const resultsDiv = document.getElementById('resultContent');
+            
+            // Create a new div for this result
+            const resultContainer = document.createElement('div');
+            resultContainer.className = 'result-item mb-4';
+
+            if (results.error) {
+                resultContainer.innerHTML = `<div class="alert alert-danger">${results.error}</div>`;
+                resultsDiv.appendChild(resultContainer);
+                return;
+            }
+
+            if (results.type === "medical_image") {
+                // Display medical image analysis
+                const analysisDiv = document.createElement('div');
+                analysisDiv.className = 'medical-analysis';
+                
+                // Add image type header
+                const header = document.createElement('h3');
+                header.textContent = `${results.image_type} Analysis Results`;
+                analysisDiv.appendChild(header);
+
+                // Add raw analysis in a collapsible section
+                const rawAnalysis = results.content.find(c => c.type === "raw_analysis");
+                if (rawAnalysis) {
+                    const rawSection = document.createElement('div');
+                    rawSection.className = 'raw-analysis';
+                    const collapseId = `rawAnalysis_${Date.now()}`; // Unique ID for collapse
+                    rawSection.innerHTML = `
+                        <button class="btn btn-secondary mb-2" type="button" data-bs-toggle="collapse" 
+                                data-bs-target="#${collapseId}">
+                            Show Technical Details
+                        </button>
+                        <div class="collapse" id="${collapseId}">
+                            <div class="card card-body">
+                                <pre>${rawAnalysis.content}</pre>
+                            </div>
+                        </div>
+                    `;
+                    analysisDiv.appendChild(rawSection);
+                }
+
+                // Add GPT analysis
+                const gptAnalysis = results.content.find(c => c.type === "gpt_analysis");
+                if (gptAnalysis) {
+                    const gptSection = document.createElement('div');
+                    gptSection.className = 'gpt-analysis mt-4';
+                    gptSection.innerHTML = `
+                        <h4>Clinical Interpretation</h4>
+                        <div class="analysis-content">
+                            ${gptAnalysis.content.replace(/\n/g, '<br>')}
+                        </div>
+                    `;
+                    analysisDiv.appendChild(gptSection);
+                }
+
+                resultContainer.appendChild(analysisDiv);
+            } else if (results.content && results.content.length > 0) {
+                // Handle lab results
+                resultContainer.innerHTML = formatLabResults(results);
+            }
+
+            resultsDiv.appendChild(resultContainer);
         }
 
         document.getElementById('uploadForm').addEventListener('submit', async (e) => {
@@ -510,21 +503,54 @@
                 });
 
                 const result = await response.json();
+                console.log('Server Response:', result);
                 
                 // Display result
                 resultDiv.style.display = 'block';
+                resultContent.innerHTML = ''; // Clear previous results
                 
-                let html = '';
                 if (response.ok) {
                     if (result.error) {
-                        html = `<div class="error">${result.error}</div>`;
+                        console.error('Error from server:', result.error);
+                        resultContent.innerHTML = `<div class="alert alert-danger">${result.error}</div>`;
                     } else {
-                        html = `
-                            <div class="file-info">
+                        console.log('Lab Analysis:', result.analysis);
+                        console.log('Medical Images:', result.medical_images);
+
+                        // Handle lab results if present
+                        if (result.analysis) {
+                            console.log('Processing lab results');
+                            displayResults(result.analysis);
+                        }
+
+                        // Handle medical images if present
+                        if (result.medical_images && result.medical_images.length > 0) {
+                            console.log('Processing medical images:', result.medical_images.length);
+                            result.medical_images.forEach((imageResult, index) => {
+                                console.log(`Processing medical image ${index + 1}:`, imageResult);
+                                displayResults(imageResult);
+                            });
+                        }
+
+                        // If no results available
+                        if (!result.analysis && (!result.medical_images || result.medical_images.length === 0)) {
+                            console.log('No analysis results available');
+                            resultContent.innerHTML = `
+                                <div class="alert alert-info">
+                                    No analysis results available.
+                                </div>
+                            `;
+                        }
+
+                        // Display file processing summary
+                        if (result.medical_files || result.skipped_files) {
+                            console.log('Medical files:', result.medical_files);
+                            console.log('Skipped files:', result.skipped_files);
+                            const summaryDiv = document.createElement('div');
+                            summaryDiv.className = 'upload-summary mt-4';
+                            summaryDiv.innerHTML = `
                                 <h4>Upload Summary</h4>
-                                <p>User ID: ${result.user_id}</p>
-                                <p>Total Files: ${result.total_files}</p>
-                                ${result.medical_files.length > 0 ? `
+                                ${result.medical_files && result.medical_files.length > 0 ? `
                                     <div class="processed-files">
                                         <h5>Processed Medical Files:</h5>
                                         <ul>
@@ -532,65 +558,37 @@
                                         </ul>
                                     </div>
                                 ` : ''}
-                                ${result.skipped_files.length > 0 ? `
+                                ${result.skipped_files && result.skipped_files.length > 0 ? `
                                     <div class="skipped-files">
-                                        <h5>Skipped Files (No Medical Data):</h5>
+                                        <h5>Skipped Files:</h5>
                                         <ul>
                                             ${result.skipped_files.map(filename => `<li>${filename}</li>`).join('')}
                                         </ul>
                                     </div>
                                 ` : ''}
-                                ${result.files.map(file => `
-                                    <div class="stored-file">
-                                        <p>Stored File: ${file.filename} (Saved as: ${file.saved_as})</p>
-                                        <p>Storage URL: <a href="${file.storage_url}" target="_blank">${file.storage_url}</a></p>
-                                    </div>
-                                `).join('')}
-                            </div>
-                        `;
-
-                        if (result.analysis && result.analysis.status === 'success') {
-                            html += formatLabResults(result.analysis);
-                        } else if (result.analysis && result.analysis.error) {
-                            html += `<div class="error">Analysis Error: ${result.analysis.error}</div>`;
-                        } else if (result.message) {
-                            html += `<div class="message">${result.message}</div>`;
+                            `;
+                            resultContent.appendChild(summaryDiv);
                         }
                     }
                 } else {
-                    console.error('Server error:', result);
-                    html = `<div class="error">
-                        Server Error: ${result.error || 'Unknown error occurred'}
-                        <br><br>
-                        Please check the following:
-                        <ul>
-                            <li>File format is supported (.pdf, .jpg, .jpeg, .png, .doc, .docx, .txt)</li>
-                            <li>File size is within limits</li>
-                            <li>User ID format is valid (if provided)</li>
-                        </ul>
-                    </div>`;
+                    console.error('Server error response:', result);
+                    resultContent.innerHTML = `
+                        <div class="alert alert-danger">
+                            <h4>Error Processing Files</h4>
+                            <p>${result.error || 'An unknown error occurred'}</p>
+                        </div>
+                    `;
                 }
-                
-                resultContent.innerHTML = html;
-                
             } catch (error) {
                 console.error('Error during upload:', error);
-                resultDiv.style.display = 'block';
                 resultContent.innerHTML = `
-                    <div class="error">
-                        Error: ${error.message}
-                        <br><br>
-                        Please try the following:
-                        <ul>
-                            <li>Check if the server is running</li>
-                            <li>Verify your internet connection</li>
-                            <li>Try uploading a smaller file</li>
-                            <li>Check browser console for more details</li>
-                        </ul>
+                    <div class="alert alert-danger">
+                        <h4>Error</h4>
+                        <p>Failed to process files. Please try again.</p>
+                        <p>Error details: ${error.message}</p>
                     </div>
                 `;
             } finally {
-                // Hide loading state
                 uploadBtn.disabled = false;
                 loading.style.display = 'none';
             }

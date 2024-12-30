@@ -7,6 +7,7 @@ import io
 import logging
 from pathlib import Path
 import time
+from .medical_image_analyzer import medical_image_analyzer
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -17,24 +18,24 @@ pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tessera
 
 def check_dependencies():
     """Check if required dependencies are properly installed"""
-    # Check Poppler
-    poppler_path = Path(POPPLER_PATH)
-    if not poppler_path.exists() or not (poppler_path / 'pdftoppm.exe').exists():
-        raise Exception(
-            "Poppler is not properly installed. Please install from "
-            "https://github.com/oschwartz10612/poppler-windows/releases/ "
-            "and extract to C:\\Program Files\\poppler"
-        )
-    
-    # Check Tesseract
     try:
+        # Check Poppler
+        poppler_path = Path(POPPLER_PATH)
+        if not poppler_path.exists() or not (poppler_path / 'pdftoppm.exe').exists():
+            raise Exception(
+                "Poppler is not properly installed. Please install from "
+                "https://github.com/oschwartz10612/poppler-windows/releases/ "
+                "and extract to C:\\Program Files\\poppler"
+            )
+        
+        # Check Tesseract
         pytesseract.get_tesseract_version()
+        
+        logger.info("All dependencies checked successfully")
+        return True
     except Exception as e:
-        raise Exception(
-            "Tesseract is not properly installed. Please install from "
-            "https://github.com/UB-Mannheim/tesseract/wiki "
-            "and install to C:\\Program Files\\Tesseract-OCR"
-        )
+        logger.error(f"Dependency check failed: {str(e)}")
+        raise
 
 def extract_text_from_image(image) -> str:
     """Extract text from a PIL Image object"""
@@ -157,12 +158,37 @@ def process_docx(file_path: str) -> dict:
 def process_image(file_path: str) -> dict:
     """Process image file"""
     try:
+        start_time = time.time()
+        logger.info(f"Starting image processing for: {file_path}")
+        
+        # Try medical image analysis first
+        try:
+            logger.info("Attempting medical image analysis")
+            result = medical_image_analyzer.analyze_image(file_path)
+            if result and "type" in result and result["type"] == "medical_image":
+                duration = time.time() - start_time
+                logger.info(f"🕒 Medical image processing time: {duration:.2f} seconds")
+                return result
+        except Exception as e:
+            logger.warning(f"Medical image analysis failed: {str(e)}")
+            # Continue with OCR if medical image analysis fails
+            
+        # If not a medical image, proceed with OCR
+        logger.info("Proceeding with OCR analysis")
         with Image.open(file_path) as img:
             # Convert to RGB if necessary
             if img.mode not in ('L', 'RGB'):
                 img = img.convert('RGB')
             
+            # Convert to grayscale for better OCR
+            img = img.convert('L')
+            
+            # Extract text
             text = extract_text_from_image(img)
+            
+            duration = time.time() - start_time
+            logger.info(f"🕒 OCR processing time: {duration:.2f} seconds")
+            
             if text.strip():
                 return {
                     "type": "image",
@@ -171,6 +197,7 @@ def process_image(file_path: str) -> dict:
                         "content": text.strip()
                     }]
                 }
+            logger.warning("No text found in image")
             return {"error": "No text found in image"}
     except Exception as e:
         logger.error(f"Error processing image: {str(e)}")
