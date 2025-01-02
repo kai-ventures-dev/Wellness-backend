@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lab Results Upload & Analysis</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 1200px;
+            margin: 20px auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .upload-container {
+            border: 2px dashed #ccc;
+            padding: 20px;
+            text-align: center;
+            margin-bottom: 20px;
+            background-color: white;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .file-input {
+            margin: 10px 0;
+        }
+        .upload-btn {
+            background-color: #4CAF50;
+            color: white;
+            padding: 10px 20px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+        }
+        .upload-btn:hover {
+            background-color: #45a049;
+        }
+        .upload-btn:disabled {
+            background-color: #cccccc;
+            cursor: not-allowed;
+        }
+        .result {
+            margin-top: 20px;
+            padding: 20px;
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            display: none;
+            background-color: white;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .error {
+            color: #d32f2f;
+            margin-top: 10px;
+            padding: 10px;
+            background-color: #ffebee;
+            border-radius: 4px;
+        }
+        .success {
+            color: #2e7d32;
+            background-color: #e8f5e9;
+            padding: 10px;
+            border-radius: 4px;
+        }
+        .loading {
+            display: none;
+            margin: 10px 0;
+            color: #666;
+        }
+        pre {
+            white-space: pre-wrap;
+            word-wrap: break-word;
+            max-width: 100%;
+            overflow-x: auto;
+            background-color: #f8f9fa;
+            padding: 15px;
+            border-radius: 4px;
+            border: 1px solid #e9ecef;
+        }
+        .lab-results {
+            margin-top: 20px;
+            padding: 20px;
+            background-color: #fff;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+        .lab-results h3 {
+            color: #2196F3;
+            margin-bottom: 15px;
+            font-size: 1.2em;
+        }
+        .lab-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 20px;
+            background-color: #fff;
+        }
+        .lab-table th, .lab-table td {
+            padding: 12px;
+            text-align: left;
+            border: 1px solid #e0e0e0;
+        }
+        .lab-table th {
+            background-color: #f5f5f5;
+            font-weight: 600;
+            color: #333;
+        }
+        .lab-table tr:nth-child(even) {
+            background-color: #fafafa;
+        }
+        .lab-status {
+            padding: 4px 8px;
+            border-radius: 4px;
+            font-weight: 500;
+        }
+        .status-normal {
+            background-color: #e8f5e9;
+            color: #2e7d32;
+        }
+        .status-high {
+            background-color: #ffebee;
+            color: #c62828;
+        }
+        .status-low {
+            background-color: #e3f2fd;
+            color: #1565c0;
+        }
+        .status-critical {
+            background-color: #ff5252;
+            color: white;
+            font-weight: bold;
+        }
+        .summary-section {
+            margin-top: 20px;
+            padding: 15px;
+            background-color: #f8f9fa;
+            border-radius: 4px;
+            border-left: 4px solid #2196F3;
+        }
+        .summary-section h4 {
+            color: #2196F3;
+            margin-bottom: 10px;
+        }
+        .summary-section ul {
+            margin: 0;
+            padding-left: 20px;
+        }
+        .summary-section li {
+            margin-bottom: 5px;
+        }
+        .file-info {
+            margin-bottom: 30px;
+            padding: 15px;
+            background-color: #e3f2fd;
+            border-radius: 4px;
+        }
+        .spinner {
+            display: inline-block;
+            width: 20px;
+            height: 20px;
+            border: 3px solid #f3f3f3;
+            border-top: 3px solid #3498db;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-right: 10px;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        .timing-info {
+            background-color: #f8f9fa;
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            border-left: 4px solid #2196F3;
+        }
+
+        .timing-info h4 {
+            color: #2196F3;
+            margin: 0 0 10px 0;
+        }
+
+        .timing-info ul {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+        }
+
+        .timing-info li {
+            margin: 5px 0;
+            color: #666;
+            font-family: monospace;
+            font-size: 0.9em;
+        }
+
+        .timing-info li:before {
+            content: "⏱️";
+            margin-right: 8px;
+        }
+
+        .extracted-text {
+            margin-top: 20px;
+            padding: 20px;
+            background-color: #fff;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        }
+
+        .extracted-text h3 {
+            color: #2196F3;
+            margin-bottom: 15px;
+        }
+
+        .text-content {
+            background-color: #f8f9fa;
+            padding: 15px;
+            border-radius: 4px;
+            border: 1px solid #e9ecef;
+        }
+
+        .text-content pre {
+            white-space: pre-wrap;
+            word-wrap: break-word;
+            margin: 0;
+            font-family: monospace;
+            font-size: 14px;
+            line-height: 1.5;
+            color: #333;
+        }
+
+        .processed-files, .skipped-files {
+            margin: 10px 0;
+            padding: 10px;
+            border-radius: 4px;
+        }
+
+        .processed-files {
+            background-color: #e8f5e9;
+            border-left: 4px solid #2e7d32;
+        }
+
+        .skipped-files {
+            background-color: #fff3e0;
+            border-left: 4px solid #ef6c00;
+        }
+
+        .processed-files h5, .skipped-files h5 {
+            margin: 0 0 10px 0;
+            color: #333;
+        }
+
+        .processed-files ul, .skipped-files ul {
+            margin: 0;
+            padding-left: 20px;
+        }
+
+        .processed-files li, .skipped-files li {
+            margin: 5px 0;
+        }
+
+        .stored-file {
+            margin: 10px 0;
+            padding: 10px;
+            background-color: #e3f2fd;
+            border-radius: 4px;
+            border-left: 4px solid #1976d2;
+        }
+
+        .message {
+            margin: 10px 0;
+            padding: 15px;
+            background-color: #e8eaf6;
+            border-radius: 4px;
+            border-left: 4px solid #3f51b5;
+            color: #333;
+        }
+
+        .loinc-reference-section {
+            margin-top: 20px;
+            padding: 15px;
+            background-color: #fff3e0;
+            border-radius: 4px;
+            border-left: 4px solid #ff9800;
+        }
+
+        .loinc-reference-section h3 {
+            color: #f57c00;
+            margin-bottom: 10px;
+        }
+
+        .loinc-reference-section ul {
+            margin: 0;
+            padding-left: 20px;
+        }
+
+        .loinc-reference-section li {
+            margin-bottom: 5px;
+            font-family: monospace;
+        }
+    </style>
+</head>
+<body>
+    <div class="upload-container">
+        <h2>Lab Results Upload & Analysis</h2>
+        <form id="uploadForm">
+            <div class="file-input">
+                <input type="file" id="files" name="files" multiple accept=".pdf,.jpg,.jpeg,.png,.doc,.docx,.txt">
+            </div>
+            <div class="file-input">
+                <input type="text" id="userId" name="user_id" placeholder="User ID (optional)">
+            </div>
+            <button type="submit" class="upload-btn" id="uploadBtn">Upload Files</button>
+            <div id="loading" class="loading">
+                <div class="spinner"></div>
+                Processing files and analyzing lab results...
+            </div>
+        </form>
+    </div>
+
+    <div id="result" class="result">
+        <h3>Upload Results:</h3>
+        <div id="resultContent"></div>
+    </div>
+
+    <script>
+        function formatLabResults(analysis) {
+            console.log("Formatting lab results:", analysis);
+            
+            if (!analysis || analysis.error) {
+                console.error("Analysis error:", analysis?.error);
+                return `<div class="error">Failed to analyze lab results: ${analysis?.error || 'Unknown error'}</div>`;
+            }
+
+            let html = '<div class="lab-results">';
+            
+            // Handle structured response format
+            if (analysis.analysis && typeof analysis.analysis === 'object') {
+                console.log("Processing structured response");
+                const data = analysis.analysis;
+
+                // Check if it's a summary-only response
+                if (analysis.type === "summary_only") {
+                    console.log("Processing summary-only response");
+                    if (data.summary && data.summary.length > 0) {
+                        html += '<div class="summary-section">';
+                        html += '<h3>Content Summary</h3><ul>';
+                        data.summary.forEach(point => {
+                            html += `<li>${point}</li>`;
+                        });
+                        html += '</ul></div>';
+                    }
+                    html += '</div>';
+                    return html;
+                }
+
+                // Format Test Results
+                if (data.test_results && data.test_results.length > 0) {
+                    console.log("Processing test results:", data.test_results);
+                    html += '<div class="results-section">';
+                    html += '<h3>Test Results</h3>';
+                    html += '<table class="lab-table">';
+                    html += `
+                        <tr>
+                            <th>Test Name</th>
+                            <th>LOINC Code</th>
+                            <th>Value</th>
+                            <th>Units</th>
+                            <th>Reference Range</th>
+                            <th>Status</th>
+                        </tr>`;
+
+                    data.test_results.forEach(test => {
+                        const statusClass = getStatusClass(test.status);
+                        html += `
+                            <tr>
+                                <td>${test.name}</td>
+                                <td>${test.loinc}</td>
+                                <td>${test.value}</td>
+                                <td>${test.units}</td>
+                                <td>${test.range}</td>
+                                <td><span class="lab-status ${statusClass}">${test.status}</span></td>
+                            </tr>
+                        `;
+                    });
+                    html += '</table></div>';
+                }
+
+                // Format Abnormal Values
+                if (data.abnormal_values && data.abnormal_values.length > 0) {
+                    console.log("Processing abnormal values:", data.abnormal_values);
+                    html += '<div class="abnormal-section">';
+                    html += '<h3>Abnormal Values</h3>';
+                    html += '<table class="lab-table">';
+                    html += `
+                        <tr>
+                            <th>Test Name</th>
+                            <th>LOINC Code</th>
+                            <th>Value</th>
+                            <th>Units</th>
+                            <th>Status</th>
+                        </tr>`;
+
+                    data.abnormal_values.forEach(test => {
+                        const statusClass = getStatusClass(test.status);
+                        html += `
+                            <tr>
+                                <td>${test.name}</td>
+                                <td>${test.loinc}</td>
+                                <td>${test.value}</td>
+                                <td>${test.units}</td>
+                                <td><span class="lab-status ${statusClass}">${test.status}</span></td>
+                            </tr>
+                        `;
+                    });
+                    html += '</table></div>';
+                }
+
+                // Format Summary
+                if (data.summary && data.summary.length > 0) {
+                    console.log("Processing summary:", data.summary);
+                    html += '<div class="summary-section">';
+                    html += '<h3>Summary</h3><ul>';
+                    data.summary.forEach(point => {
+                        html += `<li>${point}</li>`;
+                    });
+                    html += '</ul></div>';
+                }
+
+                // Format LOINC Reference
+                if (data.loinc_reference && data.loinc_reference.length > 0) {
+                    console.log("Processing LOINC reference:", data.loinc_reference);
+                    html += '<div class="loinc-reference-section">';
+                    html += '<h3>LOINC Reference</h3><ul>';
+                    data.loinc_reference.forEach(ref => {
+                        html += `<li>${ref}</li>`;
+                    });
+                    html += '</ul></div>';
+                }
+
+            } else {
+                console.log("Processing unstructured response");
+                // Fallback for old format or unstructured text
+                html += `
+                    <div class="extracted-text">
+                        <h3>Extracted Text</h3>
+                        <div class="text-content">
+                            <pre>${analysis.analysis}</pre>
+                        </div>
+                    </div>
+                `;
+            }
+
+            console.log("Formatting complete");
+            return html;
+        }
+
+        function getStatusClass(status) {
+            status = status.toLowerCase();
+            if (status.includes('normal')) return 'status-normal';
+            if (status.includes('high')) return 'status-high';
+            if (status.includes('low')) return 'status-low';
+            if (status.includes('critical')) return 'status-critical';
+            return '';
+        }
+
+        document.getElementById('uploadForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            
+            const formData = new FormData();
+            const files = document.getElementById('files').files;
+            const userId = document.getElementById('userId').value.trim();
+            const uploadBtn = document.getElementById('uploadBtn');
+            const loading = document.getElementById('loading');
+            const resultDiv = document.getElementById('result');
+            const resultContent = document.getElementById('resultContent');
+            
+            if (files.length === 0) {
+                alert('Please select at least one file');
+                return;
+            }
+
+            // Add files to form data
+            for (let file of files) {
+                formData.append('files', file);
+            }
+
+            // Create the URL with query parameter if user_id is provided
+            const url = userId ? `/api/upload?user_id=${encodeURIComponent(userId)}` : '/api/upload';
+
+            // Show loading state
+            uploadBtn.disabled = true;
+            loading.style.display = 'block';
+            resultDiv.style.display = 'none';
+
+            try {
+                const response = await fetch(url, {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const result = await response.json();
+                
+                // Display result
+                resultDiv.style.display = 'block';
+                
+                let html = '';
+                if (response.ok) {
+                    if (result.error) {
+                        html = `<div class="error">${result.error}</div>`;
+                    } else {
+                        html = `
+                            <div class="file-info">
+                                <h4>Upload Summary</h4>
+                                <p>User ID: ${result.user_id}</p>
+                                <p>Total Files: ${result.total_files}</p>
+                                ${result.medical_files.length > 0 ? `
+                                    <div class="processed-files">
+                                        <h5>Processed Medical Files:</h5>
+                                        <ul>
+                                            ${result.medical_files.map(filename => `<li>${filename}</li>`).join('')}
+                                        </ul>
+                                    </div>
+                                ` : ''}
+                                ${result.skipped_files.length > 0 ? `
+                                    <div class="skipped-files">
+                                        <h5>Skipped Files (No Medical Data):</h5>
+                                        <ul>
+                                            ${result.skipped_files.map(filename => `<li>${filename}</li>`).join('')}
+                                        </ul>
+                                    </div>
+                                ` : ''}
+                                ${result.files.map(file => `
+                                    <div class="stored-file">
+                                        <p>Stored File: ${file.filename} (Saved as: ${file.saved_as})</p>
+                                        <p>Storage URL: <a href="${file.storage_url}" target="_blank">${file.storage_url}</a></p>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        `;
+
+                        if (result.analysis && result.analysis.status === 'success') {
+                            html += formatLabResults(result.analysis);
+                        } else if (result.analysis && result.analysis.error) {
+                            html += `<div class="error">Analysis Error: ${result.analysis.error}</div>`;
+                        } else if (result.message) {
+                            html += `<div class="message">${result.message}</div>`;
+                        }
+                    }
+                } else {
+                    console.error('Server error:', result);
+                    html = `<div class="error">
+                        Server Error: ${result.error || 'Unknown error occurred'}
+                        <br><br>
+                        Please check the following:
+                        <ul>
+                            <li>File format is supported (.pdf, .jpg, .jpeg, .png, .doc, .docx, .txt)</li>
+                            <li>File size is within limits</li>
+                            <li>User ID format is valid (if provided)</li>
+                        </ul>
+                    </div>`;
+                }
+                
+                resultContent.innerHTML = html;
+                
+            } catch (error) {
+                console.error('Error during upload:', error);
+                resultDiv.style.display = 'block';
+                resultContent.innerHTML = `
+                    <div class="error">
+                        Error: ${error.message}
+                        <br><br>
+                        Please try the following:
+                        <ul>
+                            <li>Check if the server is running</li>
+                            <li>Verify your internet connection</li>
+                            <li>Try uploading a smaller file</li>
+                            <li>Check browser console for more details</li>
+                        </ul>
+                    </div>
+                `;
+            } finally {
+                // Hide loading state
+                uploadBtn.disabled = false;
+                loading.style.display = 'none';
+            }
+        });
+    </script>
+</body>
+</html> 

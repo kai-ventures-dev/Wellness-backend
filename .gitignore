@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+
+# Environment and credentials
+.env
+.env.*
+firebase-credentials.json
+
+# Temporary files
+temp/
+
+# IDE
+.vscode/
+.idea/
