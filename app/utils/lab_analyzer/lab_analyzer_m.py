@@ -29,42 +29,51 @@ class LabAnalyzer:
         )
 
         # Create the chat prompt template for lab results
-        self.lab_template = """You are a medical lab results analyzer with expertise in LOINC codes.
-        First, determine if the text contains valid laboratory test results.
-        
-        Here is the text to analyze:
+        self.lab_template = """You are an experienced medical doctor specializing in laboratory result interpretation and patient care. Analyze the given text and provide a clear, focused assessment.
+
+        Given text to analyze:
         {text}
 
-        If the text contains valid laboratory test results, provide your analysis in this EXACT format with all sections:
+        If the text contains laboratory test results, provide your analysis in this EXACT format:
 
         TEST RESULTS:
-        [Format each test result exactly like this example:]
-        Glucose | 2345-7 | 95 | mg/dL | 70-100 | Normal
-        Hemoglobin | 718-7 | 14.2 | g/dL | 12-16 | Normal
-        [Continue with all tests, one per line]
+        [List each test result in this format:]
+        Test Name | LOINC | Value | Units | Reference Range | Status
+        Example: Glucose | 2345-7 | 95 | mg/dL | 70-100 | Normal
 
         ABNORMAL VALUES:
-        [List only abnormal results in same format:]
+        [Only abnormal results in this format:]
         Test Name | LOINC | Value | Units | Status
 
+        VITAL SIGNS:
+        [Extract any vital signs mentioned in the text. List each vital sign using this format:]
+        Name | Value | Units
+        Examples:
+        Temperature | 98.6 | °F
+        Heart Rate | 72 | bpm
+
         SUMMARY:
-        - Key findings in bullet points
-        - Critical values if any
-        - Recommendations
+        - Brief explanation of key findings in simple terms
+        - What these results mean for your health
+        - Any immediate concerns requiring attention
+        - Recommended medications or treatments if needed
+        - Essential lifestyle/dietary changes if applicable
+        - When you should get your next check-up
 
         LOINC REFERENCE:
         [List each test with its LOINC details:]
+        - Test Name: LOINC - Description
+        Example:
         - Glucose: 2345-7 - Glucose in Serum/Plasma
-        - Hemoglobin: 718-7 - Hemoglobin in Blood
-        [Continue for all tests mentioned]
 
-        However, if the text does NOT contain valid laboratory test results, respond ONLY with:
+        If NO laboratory results are found in the text, respond with:
 
         SUMMARY:
-        - Brief description of what the text contains
+        - What the text contains
         - Key medical information found (if any)
-        - Recommendations (if applicable)
-        """
+        - Important recommendations
+
+        Note: This is general medical guidance. Please consult your healthcare provider before making any medical decisions."""
 
         # Create the chat prompt template for medical images
         self.medical_image_template = """You are a medical image analyzer.
@@ -172,6 +181,7 @@ class LabAnalyzer:
             structured_response = {
                 "test_results": [],
                 "abnormal_values": [],
+                "vital_signs": [],  # Add this line
                 "summary": [],
                 "loinc_reference": [],
                 "medical_images": []
@@ -215,6 +225,18 @@ class LabAnalyzer:
                                 "value": parts[2],
                                 "units": parts[3],
                                 "status": parts[4]
+                            })
+
+            if "VITAL SIGNS" in sections:
+                print("Processing vital signs...")
+                for line in sections["VITAL SIGNS"]:
+                    if '|' in line:  # Changed from ':' to '|'
+                        parts = [p.strip() for p in line.split('|')]
+                        if len(parts) >= 3:  # Expecting at least 3 parts: name, value, units
+                            structured_response["vital_signs"].append({
+                                "name": parts[0],
+                                "value": parts[1],
+                                "units": parts[2]
                             })
 
             if "SUMMARY" in sections:

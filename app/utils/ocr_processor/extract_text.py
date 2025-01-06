@@ -20,7 +20,7 @@ def extract_text_from_image(image) -> dict:
 
 def analyze_image_with_gpt(image: Image.Image) -> Dict[str, str]:
     """
-    Analyze image using GPT-4 Vision API to determine content type and extract information
+    Analyze image using GPT-4o-mini API to determine content type and extract information
     """
     # Save image to temporary buffer
     with io.BytesIO() as buffer:

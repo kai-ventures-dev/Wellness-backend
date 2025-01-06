@@ -297,6 +297,87 @@
             margin-bottom: 5px;
             font-family: monospace;
         }
+
+        .vital-signs-section {
+        margin-top: 20px;
+        padding: 15px;
+        background-color: #e8f5e9;
+        border-radius: 4px;
+        border-left: 4px solid #43a047;
+        }
+
+        .vital-signs-section h3 {
+            color: #2e7d32;
+            margin-bottom: 10px;
+        }
+
+        .vital-signs-table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 10px;
+            background-color: #fff;
+        }
+
+        .vital-signs-table th,
+        .vital-signs-table td {
+            padding: 12px;
+            text-align: left;
+            border: 1px solid #c8e6c9;
+        }
+
+        .vital-signs-table th {
+            background-color: #f1f8e9;
+            color: #2e7d32;
+            font-weight: 600;
+        }
+
+        .vital-signs-table tr:nth-child(even) {
+            background-color: #f9fbe7;
+        }
+
+        .standardize-btn {
+            margin-top: 15px;
+            background-color: #43a047;
+            color: white;
+            padding: 8px 16px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+
+        .standardize-btn:hover {
+            background-color: #388e3c;
+        }
+
+        .standardize-btn:disabled {
+            background-color: #c8e6c9;
+            cursor: not-allowed;
+        }
+
+        .standardize-loading {
+            display: inline-block;
+            margin-left: 8px;
+        }
+
+        .standardize-message {
+            margin-top: 10px;
+            padding: 10px;
+            border-radius: 4px;
+            display: none;
+        }
+
+        .standardize-message.info {
+            background-color: #e3f2fd;
+            color: #1565c0;
+            border-left: 4px solid #1565c0;
+        }
+
+        .standardize-message.success {
+            background-color: #e8f5e9;
+            color: #2e7d32;
+            border-left: 4px solid #2e7d32;
+        }
     </style>
 </head>
 <body>
@@ -414,6 +495,36 @@
                     });
                     html += '</table></div>';
                 }
+
+            // Format Vital Signs
+            if (data.vital_signs && data.vital_signs.length > 0) {
+                console.log("Processing vital signs:", data.vital_signs);
+                html += '<div class="vital-signs-section">';
+                html += '<h3>Vital Signs</h3>';
+                html += '<table class="vital-signs-table">';
+                html += `
+                    <tr>
+                        <th>Measurement</th>
+                        <th>Value</th>
+                        <th>Units</th>
+                    </tr>`;
+
+                data.vital_signs.forEach(vital => {
+                    html += `
+                        <tr>
+                            <td>${vital.name}</td>
+                            <td>${vital.value}</td>
+                            <td>${vital.units}</td>
+                        </tr>
+                    `;
+                });
+                html += '</table>';
+                html += '<button id="standardizeUnitsBtn" class="standardize-btn" onclick="standardizeVitalSigns()">Standardize Units</button>';
+                html += '<span id="standardizeLoading" class="standardize-loading" style="display: none;">Converting units...</span>';
+                html += '<div id="standardizeMessage" class="standardize-message"></div>';
+                html += '</div>';
+            }
+
 
                 // Format Summary
                 if (data.summary && data.summary.length > 0) {
@@ -584,6 +695,82 @@
                 loading.style.display = 'none';
             }
         });
+
+        async function standardizeVitalSigns() {
+            const btn = document.getElementById('standardizeUnitsBtn');
+            const loadingSpan = document.getElementById('standardizeLoading');
+            const messageDiv = document.getElementById('standardizeMessage');
+            btn.disabled = true;
+            loadingSpan.style.display = 'inline';
+            messageDiv.style.display = 'none';
+            
+            try {
+                // Get current vital signs data
+                const vitalSignsRows = document.querySelectorAll('.vital-signs-table tr:not(:first-child)');
+                const vitalSigns = Array.from(vitalSignsRows).map(row => {
+                    const cells = row.cells;
+                    return {
+                        name: cells[0].textContent.trim(),
+                        value: cells[1].textContent.trim(),
+                        units: cells[2].textContent.trim()
+                    };
+                });
+
+                // Send to backend for standardization
+                const response = await fetch('/api/standardize-vital-signs', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify(vitalSigns)
+                });
+
+                if (!response.ok) {
+                    const errorData = await response.json();
+                    throw new Error(errorData.error || 'Failed to standardize vital signs');
+                }
+
+                const result = await response.json();
+
+                if (result.status === 'no_change') {
+                    messageDiv.textContent = result.message;
+                    messageDiv.className = 'standardize-message info';
+                    messageDiv.style.display = 'block';
+                } else if (result.status === 'converted') {
+                    // Update the table with standardized values
+                    const table = document.querySelector('.vital-signs-table');
+                    const tbody = table.querySelector('tbody') || table;
+                    
+                    // Clear existing rows except header
+                    while (tbody.rows.length > 1) {
+                        tbody.deleteRow(1);
+                    }
+
+                    // Add new standardized rows
+                    result.vital_signs.forEach(vital => {
+                        const row = tbody.insertRow();
+                        row.insertCell().textContent = vital.name;
+                        row.insertCell().textContent = vital.value;
+                        row.insertCell().textContent = vital.units;
+                    });
+
+                    // Show success message
+                    messageDiv.textContent = 'Units have been successfully standardized';
+                    messageDiv.className = 'standardize-message success';
+                    messageDiv.style.display = 'block';
+                } else {
+                    throw new Error(result.error || 'Unknown error occurred');
+                }
+            } catch (error) {
+                console.error('Error standardizing vital signs:', error);
+                messageDiv.textContent = 'Error: ' + error.message;
+                messageDiv.className = 'standardize-message error';
+                messageDiv.style.display = 'block';
+            } finally {
+                btn.disabled = false;
+                loadingSpan.style.display = 'none';
+            }
+        }
     </script>
 </body>
 </html> 

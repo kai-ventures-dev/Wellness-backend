@@ -1,6 +1,6 @@
 import logging
 from pathlib import Path
-from typing import List
+from typing import List, Dict
 from fastapi import APIRouter, UploadFile, HTTPException, Query, File
 from fastapi.responses import JSONResponse
 from app.core.firebase import firebase_handler
@@ -8,6 +8,7 @@ from app.core.file_processor import save_temp_file, generate_unique_filename
 from app.utils.validators import validate_file
 from app.utils.ocr_processor.ocr_processor_m import process_file
 from app.utils.lab_analyzer.lab_analyzer_m import lab_analyzer
+from app.utils.ocr_processor.vital_signs_standardizer import standardize_units
 import os
 from .helper_functions import cleanup_temp_folder, validate_user, has_medical_data
 
@@ -181,4 +182,30 @@ async def list_files(user_id: str = Query(..., description="User ID to filter fi
         return JSONResponse(
             status_code=500,
             content={"error": f"Failed to list files: {str(e)}"}
+        ) 
+
+@router.post("/standardize-vital-signs")
+async def standardize_vital_signs_route(vital_signs: List[Dict[str, str]]):
+    """
+    Standardize the units of vital signs measurements
+    """
+    try:
+        logger.info("Standardizing vital signs units")
+        result = standardize_units(vital_signs)  # Direct function call instead of class method
+        
+        if result["status"] == "error":
+            logger.error(f"Error standardizing vital signs: {result['error']}")
+            return JSONResponse(
+                status_code=500,
+                content={"error": result["error"]}
+            )
+            
+        logger.info("Vital signs standardization completed")
+        return result
+        
+    except Exception as e:
+        logger.error(f"Unexpected error in vital signs standardization: {str(e)}", exc_info=True)
+        return JSONResponse(
+            status_code=500,
+            content={"error": f"An unexpected error occurred: {str(e)}"}
         ) 
