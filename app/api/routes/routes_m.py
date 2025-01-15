@@ -1,6 +1,6 @@
 import logging
 from pathlib import Path
-from typing import List, Dict
+from typing import List, Dict, Optional
 from fastapi import APIRouter, UploadFile, HTTPException, Query, File
 from fastapi.responses import JSONResponse
 from app.core.firebase import firebase_handler
@@ -11,11 +11,114 @@ from app.utils.lab_analyzer.lab_analyzer_m import lab_analyzer
 from app.utils.ocr_processor.vital_signs_standardizer import standardize_units
 import os
 from .helper_functions import cleanup_temp_folder, validate_user, has_medical_data
+from pydantic import BaseModel
+from datetime import datetime
+from openai import OpenAI
 
 # Set up logging
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+class UserAction(BaseModel):
+    action_type: str  # e.g., "exercise", "steps", "sleep", "diet"
+    value: float  # e.g., number of steps, hours of sleep
+    unit: str  # e.g., "steps", "hours", "minutes"
+    timestamp: datetime
+    details: Optional[dict] = None  # Additional details about the action
+
+async def analyze_action_impact(user_id: str, action: UserAction, medical_data: dict) -> dict:
+    """Analyze the potential impact of user actions on their health metrics using GPT-4."""
+    try:
+        client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
+        
+        # Prepare the prompt for GPT
+        system_prompt = """You are a healthcare expert. Based on the specific action value and current medical data:
+        1. Identify specific metrics that will be most impacted
+        2. Provide a clear, quantifiable improvement prediction
+        3. Response format should look like this: "Your {action_value} {unit} will help improve {specific_metric} by {quantifiable_amount}."
+        """
+        
+        user_prompt = f"""
+        Current Action: {action.action_type} - {action.value} {action.unit}
+        Current Medical Stats: {medical_data}
+        
+        Example Response: "Your 8000 steps will help reduce blood pressure by 2-3 mmHg."
+        Your response for this specific case:"""
+
+        response = client.chat.completions.create(
+            model="gpt-4",
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ],
+            max_tokens=40,
+            temperature=0.5
+        )
+        
+        analysis = response.choices[0].message.content.strip()
+        
+        return {
+            "action": action.dict(),
+            "analysis": analysis,
+            "timestamp": datetime.now().isoformat()
+        }
+        
+    except Exception as e:
+        logger.error(f"Error in action impact analysis: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
+
+@router.post("/track-action/{user_id}")
+async def track_user_action(
+    user_id: str,
+    action: UserAction
+):
+    """Track user actions and analyze their potential health impact."""
+    try:
+        if not validate_user(user_id):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid user ID format"
+            )
+
+        # Get user's recent medical data from Firebase
+        # This should match the structure from the /upload endpoint
+        try:
+            # TODO: Replace with actual Firebase query
+            # For now, using placeholder data
+            medical_data = {
+                "test_results": [
+                    {"name": "Blood Pressure", "value": "120/80", "unit": "mmHg"},
+                    {"name": "Heart Rate", "value": "72", "unit": "bpm"}
+                ],
+                "vital_signs": [
+                    {"name": "Weight", "value": "70", "unit": "kg"},
+                    {"name": "BMI", "value": "22", "unit": "kg/m2"}
+                ]
+            }
+        except Exception as e:
+            logger.error(f"Error fetching medical data: {str(e)}")
+            medical_data = {}
+
+        # Analyze the impact of this action
+        analysis = await analyze_action_impact(user_id, action, medical_data)
+
+        # TODO: Store the action in Firebase
+        # For now, just returning the analysis
+        
+        return {
+            "status": "success",
+            "user_id": user_id,
+            "tracked_action": action.dict(),
+            "impact_analysis": analysis
+        }
+
+    except Exception as e:
+        logger.error(f"Error tracking action: {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to track action: {str(e)}"
+        )
 
 @router.post("/upload")
 async def upload_files(
