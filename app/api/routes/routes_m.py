@@ -242,6 +242,28 @@ async def upload_files(
             merged_text = "\n\n=== Next Document ===\n\n".join(combined_text)
             analysis_result = lab_analyzer.analyze_text(merged_text)
             
+            # Store lab results in Firestore
+            if analysis_result.get("status") == "success":
+                try:
+                    # Create a new lab result document
+                    lab_result_data = {
+                        'uploadDate': firestore.SERVER_TIMESTAMP,
+                        'testResults': analysis_result.get("analysis", {}).get("test_results", []),
+                        'abnormalValues': analysis_result.get("analysis", {}).get("abnormal_values", []),
+                        'vitalSigns': analysis_result.get("analysis", {}).get("vital_signs", []),
+                        'summary': analysis_result.get("analysis", {}).get("summary", []),
+                        'status': 'processed',
+                    }
+                    
+                    # Add to labResults collection
+                    lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
+                    
+                    # Update the analysis result with the document reference
+                    analysis_result["lab_result_id"] = lab_ref.id
+                except Exception as e:
+                    logger.error(f"Error storing lab results: {str(e)}")
+                    analysis_result["lab_storage_error"] = str(e)
+            
             response_data = {
                 "user_id": user_id,
                 "total_files": len(files),
@@ -332,3 +354,99 @@ async def standardize_vital_signs_route(vital_signs: List[Dict[str, str]]):
             status_code=500,
             content={"error": f"An unexpected error occurred: {str(e)}"}
         ) 
+
+@router.get("/lab-results")
+async def get_lab_results(
+    authorization: str = Header(None),
+    limit: int = Query(10, description="Number of results to return"),
+    start_date: Optional[str] = Query(None, description="Filter results from this date (ISO format)"),
+    end_date: Optional[str] = Query(None, description="Filter results until this date (ISO format)")
+):
+    """
+    Get lab results for the authenticated user
+    """
+    # Verify user authentication
+    try:
+        decoded_token = await verify_firebase_token(authorization)
+        user_id = decoded_token['uid']
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=f"Authentication failed: {str(e)}")
+
+    try:
+        # Start with base query
+        query = db.collection('users').document(user_id).collection('labResults')\
+            .order_by('uploadDate', direction=firestore.Query.DESCENDING)
+
+        # Apply date filters if provided
+        if start_date:
+            query = query.where('uploadDate', '>=', start_date)
+        if end_date:
+            query = query.where('uploadDate', '<=', end_date)
+
+        # Limit the number of results
+        query = query.limit(limit)
+        
+        # Execute query
+        docs = query.stream()
+        
+        # Convert to list of dictionaries
+        results = []
+        for doc in docs:
+            data = doc.to_dict()
+            # Convert timestamps to ISO format strings
+            if 'uploadDate' in data and isinstance(data['uploadDate'], datetime):
+                data['uploadDate'] = data['uploadDate'].isoformat()
+            results.append({
+                "id": doc.id,
+                **data
+            })
+        
+        return {
+            "count": len(results),
+            "results": results
+        }
+    except Exception as e:
+        logger.error(f"Error retrieving lab results: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve lab results: {str(e)}")
+
+@router.get("/lab-results/{result_id}")
+async def get_lab_result(
+    result_id: str,
+    authorization: str = Header(None)
+):
+    """
+    Get a specific lab result by ID
+    """
+    # Verify user authentication
+    try:
+        decoded_token = await verify_firebase_token(authorization)
+        user_id = decoded_token['uid']
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=f"Authentication failed: {str(e)}")
+
+    try:
+        # Get the specific lab result
+        doc_ref = db.collection('users').document(user_id).collection('labResults').document(result_id)
+        doc = doc_ref.get()
+        
+        if not doc.exists:
+            raise HTTPException(status_code=404, detail="Lab result not found")
+        
+        data = doc.to_dict()
+        # Convert timestamps to ISO format strings
+        if 'uploadDate' in data and isinstance(data['uploadDate'], datetime):
+            data['uploadDate'] = data['uploadDate'].isoformat()
+        
+        return {
+            "id": doc.id,
+            **data
+        }
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        logger.error(f"Error retrieving lab result: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve lab result: {str(e)}")

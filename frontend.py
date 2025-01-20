@@ -7,6 +7,12 @@ import os
 import firebase_admin
 from firebase_admin import credentials, firestore
 import json
+import logging
+import pandas as pd
+
+# Initialize logger
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 # Initialize Firebase Admin SDK with Application Default Credentials
 if not firebase_admin._apps:
@@ -296,7 +302,26 @@ def main():
                 id_token = user['idToken']
                 user_id = st.session_state.user['localId']
                 
-                files = [('files', file) for file in uploaded_files]
+                # Check for duplicate files
+                duplicate_files = []
+                files_to_upload = []
+                
+                # Get existing documents for comparison
+                existing_docs = db.collection('users').document(user_id).collection('documents').stream()
+                existing_filenames = {doc.to_dict()['filename']: doc.to_dict() for doc in existing_docs}
+                
+                for uploaded_file in uploaded_files:
+                    if uploaded_file.name in existing_filenames:
+                        duplicate_files.append(uploaded_file.name)
+                    else:
+                        files_to_upload.append(('files', uploaded_file))
+                
+                if duplicate_files:
+                    st.warning(f"The following files are duplicates and will be skipped: {', '.join(duplicate_files)}")
+                
+                if not files_to_upload:
+                    st.info("No new files to process.")
+                    return
                 
                 try:
                     response = requests.post(
@@ -305,7 +330,7 @@ def main():
                             'Authorization': f'Bearer {id_token}',
                             'X-User-ID': user_id
                         },
-                        files=files
+                        files=files_to_upload
                     )
                     
                     if response.status_code == 200:
@@ -330,7 +355,7 @@ def main():
                                 st.write(f"Status: {file_info.get('status')}")
                                 if file_info.get('status') == 'success':
                                     st.write("Extracted Text:")
-                                    st.text_area("", file_info.get('extracted_text', ''), height=100)
+                                    st.text_area("Extracted Content", file_info.get('extracted_text', ''), height=100, key=f"upload_text_{file_info.get('filename')}")
                                 else:
                                     st.error(f"Error: {file_info.get('message', 'Unknown error')}")
                                 st.markdown("---")
@@ -344,18 +369,122 @@ def main():
                 st.experimental_rerun()
 
         # Add a section to view previously uploaded documents
-        st.subheader("Your Documents")
+        st.subheader("Your Documents and Lab Results")
         try:
             # Get user's documents from Firestore
             docs = db.collection('users').document(st.session_state.user['localId']).collection('documents').order_by('uploadDate', direction=firestore.Query.DESCENDING).stream()
+            lab_results = db.collection('users').document(st.session_state.user['localId']).collection('labResults').order_by('uploadDate', direction=firestore.Query.DESCENDING).stream()
             
+            # Convert lab results to a dictionary for easy lookup
+            lab_results_dict = {}
+            for lab in lab_results:
+                lab_data = lab.to_dict()
+                # Debug print to check lab_data structure
+                print("Lab Data Structure:", lab_data)
+                lab_results_dict[lab.id] = lab_data
+
+            # Display documents and their associated lab results
             for doc in docs:
                 doc_data = doc.to_dict()
-                with st.expander(f"{doc_data['filename']} - {doc_data['uploadDate'].strftime('%Y-%m-%d %H:%M:%S')}"):
-                    st.write("Extracted Text:")
-                    st.text_area("", doc_data.get('extractedText', ''), height=100, key=doc.id)
+                doc_id = doc.id
+                with st.expander(f"📄 {doc_data['filename']} - {doc_data['uploadDate'].strftime('%Y-%m-%d %H:%M:%S')}"):
+                    # Create tabs for different types of information
+                    tabs = st.tabs(["Lab Results", "Extracted Text", "Document Info"])
+                    
+                    with tabs[0]:  # Lab Results tab
+                        # Display all lab results since they're not tied to specific documents anymore
+                        for lab_id, lab_data in lab_results_dict.items():
+                            # Display Test Results in table format
+                            if lab_data.get('testResults'):
+                                st.subheader("🔬 Test Results")
+                                test_data = []
+                                for test in lab_data['testResults']:
+                                    test_data.append({
+                                        'Test Name': test.get('name', ''),
+                                        'LOINC Code': test.get('loinc', ''),
+                                        'Value': test.get('value', ''),
+                                        'Units': test.get('units', ''),
+                                        'Reference Range': test.get('range', ''),
+                                        'Status': test.get('status', '')
+                                    })
+                                
+                                if test_data:
+                                    df = pd.DataFrame(test_data)
+                                    column_order = ['Test Name', 'LOINC Code', 'Value', 'Units', 'Reference Range', 'Status']
+                                    df = df[column_order]
+                                    st.dataframe(df, hide_index=True, use_container_width=True)
+                                else:
+                                    st.info("No test results available.")
+                                st.markdown("---")
+                                
+                                # Display Vital Signs
+                                if lab_data.get('vitalSigns'):
+                                    st.subheader("💓 Vital Signs")
+                                    vital_data = []
+                                    for vital in lab_data['vitalSigns']:
+                                        vital_data.append({
+                                        'Measurement': vital.get('name', ''),
+                                        'Value': vital.get('value', ''),
+                                        'Units': vital.get('unit', '')
+                                        })
+                                    
+                                    if vital_data:
+                                        df = pd.DataFrame(vital_data)
+                                        st.dataframe(df, hide_index=True, use_container_width=True)
+                                    else:
+                                        st.info("No vital signs available.")
+                                    st.markdown("---")
+                                
+                                # Display Summary
+                                if lab_data.get('summary'):
+                                    st.subheader("📋 Summary")
+                                    for item in lab_data['summary']:
+                                        st.markdown(f"- {item}")
+                                    st.markdown("---")
+                    
+                    with tabs[1]:  # Extracted Text tab
+                        st.subheader("📝 Extracted Text")
+                        st.text_area("Extracted Text", doc_data.get('extractedText', ''), height=200, key=f"text_{doc_id}")
+                    
+                    with tabs[2]:  # Document Info tab
+                        st.subheader("ℹ️ Document Information")
+                        st.markdown(f"""
+                        - **Original Filename**: {doc_data['filename']}
+                        - **Upload Date**: {doc_data['uploadDate'].strftime('%Y-%m-%d %H:%M:%S')}
+                        - **Status**: {doc_data['status']}
+                        """)
+                        if 'storageUrl' in doc_data:
+                            st.markdown(f"- **Storage URL**: [View Document]({doc_data['storageUrl']})")
         except Exception as e:
             st.error(f"Error loading documents: {str(e)}")
+            logger.error(f"Error loading documents: {str(e)}")
+
+        # Add a summary section for all lab results
+        st.subheader("📊 Lab Results Summary")
+        try:
+            # Create a summary table
+            summary_data = []
+            for lab_id, lab_data in lab_results_dict.items():
+                upload_date = lab_data['uploadDate'].strftime('%Y-%m-%d %H:%M:%S') if isinstance(lab_data['uploadDate'], datetime) else lab_data['uploadDate']
+                
+                # Count number of tests and abnormal results
+                num_tests = len(lab_data.get('testResults', []))
+                abnormal_tests = sum(1 for test in lab_data.get('testResults', []) 
+                                    if test.get('status', '').lower() == 'abnormalvalues')
+                
+                summary_data.append({
+                    "Date": upload_date,
+                    "Tests Performed": num_tests,
+                    "Abnormal Results": abnormal_tests
+                })
+            
+            if summary_data:
+                st.dataframe(pd.DataFrame(summary_data))
+            else:
+                st.info("No lab results available yet.")
+        except Exception as e:
+            st.error(f"Error loading lab results summary: {str(e)}")
+            logger.error(f"Error loading lab results summary: {str(e)}")
 
         # Track Action Section with authentication
         st.subheader("Track Health Action")
