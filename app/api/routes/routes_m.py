@@ -1,7 +1,7 @@
 import logging
 from pathlib import Path
 from typing import List, Dict, Optional
-from fastapi import APIRouter, UploadFile, HTTPException, Query, File
+from fastapi import APIRouter, UploadFile, HTTPException, Query, File, Header
 from fastapi.responses import JSONResponse
 from app.core.firebase import firebase_handler
 from app.core.file_processor import save_temp_file, generate_unique_filename
@@ -14,11 +14,15 @@ from .helper_functions import cleanup_temp_folder, validate_user, has_medical_da
 from pydantic import BaseModel
 from datetime import datetime
 from openai import OpenAI
+import firebase_admin
+from firebase_admin import auth, firestore
+from ...config import FIREBASE_CONFIG
 
 # Set up logging
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+db = firestore.client()
 
 class UserAction(BaseModel):
     action_type: str  # e.g., "exercise", "steps", "sleep", "diet"
@@ -26,6 +30,19 @@ class UserAction(BaseModel):
     unit: str  # e.g., "steps", "hours", "minutes"
     timestamp: datetime
     details: Optional[dict] = None  # Additional details about the action
+
+async def verify_firebase_token(authorization: str = Header(None)) -> dict:
+    """Verify Firebase ID token from Authorization header"""
+    if not authorization or not authorization.startswith('Bearer '):
+        raise HTTPException(status_code=401, detail="No valid authorization token provided")
+    
+    try:
+        token = authorization.split(' ')[1]
+        # Verify the ID token
+        decoded_token = auth.verify_id_token(token)
+        return decoded_token
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=f"Invalid token: {str(e)}")
 
 async def analyze_action_impact(user_id: str, action: UserAction, medical_data: dict) -> dict:
     """Analyze the potential impact of user actions on their health metrics using GPT-4."""
@@ -122,30 +139,32 @@ async def track_user_action(
 
 @router.post("/upload")
 async def upload_files(
-    user_id: str = Query(None, description="Optional user ID (UUID format, e.g., d1677f8f-2f4d-410d-a17e-c2ea37b35d9a)"),
-    files: List[UploadFile] = File(..., description="Select multiple files by holding Ctrl or Shift")
+    files: List[UploadFile] = File(..., description="Select multiple files by holding Ctrl or Shift"),
+    authorization: str = Header(None)
 ):
     """
-    Upload and process multiple files.
+    Upload and process multiple files with user authentication
     """
     if not files:
         raise HTTPException(status_code=400, detail="No files were uploaded")
 
-    if user_id and not validate_user(user_id):
-        raise HTTPException(
-            status_code=400, 
-            detail="Invalid user ID format. User ID should be in UUID format (e.g., d1677f8f-2f4d-410d-a17e-c2ea37b35d9a)"
-        )
-
-    temp_path = None  # Initialize temp_path variable
+    # Verify user authentication
     try:
-        first_user_id = None
+        decoded_token = await verify_firebase_token(authorization)
+        user_id = decoded_token['uid']
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        raise HTTPException(status_code=401, detail=f"Authentication failed: {str(e)}")
+
+    temp_path = None
+    try:
         combined_text = []
         cloud_paths = []
         skipped_files = []
         medical_files = []
 
-        # First, process all files and collect their text
+        # Process all files and collect their text
         for file in files:
             try:
                 logger.info(f"Processing file: {file.filename}")
@@ -155,13 +174,8 @@ async def upload_files(
                 
                 # Generate unique filename and save file temporarily
                 unique_filename = generate_unique_filename(file.filename)
-                # Use the same user_id for all files in the batch
-                current_user_id, temp_path = save_temp_file(file, unique_filename, first_user_id or user_id)
+                current_user_id, temp_path = save_temp_file(file, unique_filename, user_id)
                 
-                # Store the first user_id for subsequent files
-                if not first_user_id:
-                    first_user_id = current_user_id
-
                 try:
                     # Process file with OCR
                     ocr_result = await process_file(str(temp_path))
@@ -172,7 +186,6 @@ async def upload_files(
                         if "text" in ocr_result:
                             extracted_text = ocr_result["text"]
                         elif "content" in ocr_result:
-                            # Combine text from all content items
                             text_parts = []
                             for item in ocr_result["content"]:
                                 if isinstance(item, dict) and "content" in item:
@@ -181,30 +194,40 @@ async def upload_files(
 
                     if extracted_text:
                         # Check if the file contains medical data
-                        if  await has_medical_data(extracted_text):
-                            print("has medical data")
+                        if await has_medical_data(extracted_text):
                             if "TYPE: TEXT" in extracted_text:
-                                print("TYPE: TEXT")
+                                logger.info("Text document detected")
                             combined_text.append(extracted_text)
                             
-                            # Upload to Firebase Storage only if medical data is found
-                            cloud_path = f"uploads/{current_user_id}/{unique_filename}"
+                            # Upload to Firebase Storage
+                            cloud_path = f"uploads/{user_id}/{unique_filename}"
                             download_url = firebase_handler.upload_file(str(temp_path), cloud_path)
+                            
+                            # Store document info in Firestore
+                            doc_ref = db.collection('users').document(user_id).collection('documents').add({
+                                'filename': file.filename,
+                                'savedAs': unique_filename,
+                                'uploadDate': firestore.SERVER_TIMESTAMP,
+                                'extractedText': extracted_text,
+                                'storageUrl': download_url,
+                                'status': 'processed'
+                            })
+                            
                             cloud_paths.append({
                                 "filename": file.filename,
                                 "saved_as": unique_filename,
-                                "storage_url": download_url
+                                "storage_url": download_url,
+                                "doc_id": doc_ref.id
                             })
                             medical_files.append(file.filename)
                         else:
                             skipped_files.append(file.filename)
-                    
+
                     # Delete temporary file
                     if temp_path and Path(temp_path).exists():
                         os.remove(temp_path)
                     
                 except Exception as e:
-                    # Clean up temporary file in case of error
                     if temp_path and Path(temp_path).exists():
                         os.remove(temp_path)
                     logger.error(f"Error processing file {file.filename}: {str(e)}")
@@ -214,13 +237,13 @@ async def upload_files(
                 logger.error(f"Error handling file {file.filename}: {str(e)}")
                 skipped_files.append(file.filename)
 
-        # Now analyze the combined text
+        # Analyze the combined text
         if combined_text:
             merged_text = "\n\n=== Next Document ===\n\n".join(combined_text)
             analysis_result = lab_analyzer.analyze_text(merged_text)
             
             response_data = {
-                "user_id": first_user_id,
+                "user_id": user_id,
                 "total_files": len(files),
                 "medical_files": medical_files,
                 "skipped_files": skipped_files,
@@ -229,7 +252,7 @@ async def upload_files(
             }
         else:
             response_data = {
-                "user_id": first_user_id,
+                "user_id": user_id,
                 "total_files": len(files),
                 "medical_files": [],
                 "skipped_files": skipped_files,
@@ -249,10 +272,7 @@ async def upload_files(
             cleanup_temp_folder(Path(temp_path))
             
         logger.error(f"Unexpected error: {str(e)}", exc_info=True)
-        return JSONResponse(
-            status_code=500,
-            content={"error": f"An unexpected error occurred: {str(e)}"}
-        )
+        raise HTTPException(status_code=500, detail=f"An unexpected error occurred: {str(e)}")
 
 @router.get("/files")
 async def list_files(user_id: str = Query(..., description="User ID to filter files (UUID format, e.g., d1677f8f-2f4d-410d-a17e-c2ea37b35d9a)")):

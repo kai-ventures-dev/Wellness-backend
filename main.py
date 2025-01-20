@@ -26,12 +26,12 @@ app.include_router(router, prefix="/api")
 # Serve index.html at root
 @app.get("/")
 async def read_index():
-    return FileResponse("app/static/index.html")
+    return FileResponse('app/static/index.html')
 
 if __name__ == "__main__":
     uvicorn.run(
-        "run:app",
+        "main:app",
         host="0.0.0.0",
-        port=8000,
+        port=8080,
         reload=True  # Enable auto-reload during development
-    ) 
+    )
