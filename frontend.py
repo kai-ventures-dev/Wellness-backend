@@ -10,6 +10,7 @@ import json
 import logging
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
@@ -478,120 +479,128 @@ def main():
                 with viz_tab1:
                     st.subheader("Visual Results")
                     if test_data:
-                        # Create visual representations for numeric test results
-                        for test in test_data:
+                        # Create a single figure for all test results
+                        fig = go.Figure()
+                        
+                        # Sort tests by name for consistent display
+                        sorted_tests = sorted(test_data, key=lambda x: x.get('name', ''))
+                        
+                        # Process test data
+                        x_values = []
+                        y_values = []
+                        colors = []
+                        hover_texts = []
+                        
+                        for test in sorted_tests:
                             try:
-                                value = float(test.get('value', '0').split()[0])  # Get numeric part
+                                value = float(test.get('value', '0').split()[0])
                                 range_str = test.get('range', '')
-                                
-                                # Extract range values using regex
                                 range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
+                                
                                 if range_match:
                                     min_val = float(range_match.group(1))
                                     max_val = float(range_match.group(2))
                                     
-                                    # Create a bullet chart
-                                    fig = go.Figure()
-                                    
-                                    # Add reference range bar
-                                    fig.add_trace(go.Bar(
-                                        x=[max_val - min_val],
-                                        y=[test.get('name', '')],
-                                        orientation='h',
-                                        base=min_val,
-                                        marker_color='lightgreen',
-                                        name='Normal Range',
-                                        text=f"Normal Range: {min_val}-{max_val}",
-                                        hoverinfo='text'
-                                    ))
-                                    
-                                    # Add status indicator
+                                    # Determine status and color
                                     if value < min_val:
-                                        status_color = "red"
-                                        status_text = "TOO LOW"
+                                        status = "TOO LOW"
+                                        color = 'red'
                                     elif value > max_val:
-                                        status_color = "red"
-                                        status_text = "TOO HIGH"
+                                        status = "TOO HIGH"
+                                        color = 'red'
                                     else:
-                                        status_color = "green"
-                                        status_text = "NORMAL"
+                                        status = "NORMAL"
+                                        color = 'green'
                                     
-                                    # Add marker for actual value
-                                    fig.add_trace(go.Scatter(
-                                        x=[value],
-                                        y=[test.get('name', '')],
-                                        mode='markers',
-                                        marker=dict(
-                                            symbol='line-ns',
-                                            size=20,
-                                            color='red' if value < min_val or value > max_val else 'green',
-                                            line=dict(width=2)
-                                        ),
-                                        name='Your Value',
-                                        text=f"Your Value: {value} {test.get('units', '')} ({status_text})",
-                                        hoverinfo='text'
-                                    ))
-                                    
-                                    # Update layout
-                                    fig.update_layout(
-                                        title=f"{test.get('name', '')} - {test.get('units', '')}",
-                                        height=150,
-                                        margin=dict(l=30, r=30, t=50, b=30),
-                                        showlegend=False,
-                                        xaxis=dict(
-                                            range=[
-                                                min(min_val * 0.9, value * 0.9),
-                                                max(max_val * 1.1, value * 1.1)
-                                            ]
-                                        ),
-                                        yaxis=dict(showticklabels=False),
-                                        annotations=[
-                                            dict(
-                                                x=value,
-                                                y=0,
-                                                xref="x",
-                                                yref="y",
-                                                text=f"{value}",
-                                                showarrow=True,
-                                                arrowhead=4,
-                                                ax=0,
-                                                ay=-40
-                                            )
-                                        ]
+                                    x_values.append(test.get('name', ''))
+                                    y_values.append(value)
+                                    colors.append(color)
+                                    hover_texts.append(
+                                        f"Value: {value} {test.get('units', '')}<br>"
+                                        f"Status: {status}<br>"
+                                        f"Normal Range: {min_val}-{max_val}"
                                     )
                                     
-                                    st.plotly_chart(fig, use_container_width=True)
-                                    st.markdown(f"<p style='color: {status_color}; text-align: center;'><b>Status: {status_text}</b></p>", unsafe_allow_html=True)
-                                    st.markdown("---")
+                                    # Add reference range as shaded area
+                                    fig.add_shape(
+                                        type="rect",
+                                        x0=len(y_values)-1-0.4,
+                                        x1=len(y_values)-1+0.4,
+                                        y0=min_val,
+                                        y1=max_val,
+                                        fillcolor="rgba(0, 255, 0, 0.1)",
+                                        line=dict(width=0),
+                                        layer="below"
+                                    )
                                     
                             except (ValueError, AttributeError) as e:
-                                logger.debug(f"Skipping visualization for test {test.get('name', 'unknown')}: {str(e)}")
                                 continue
+                        
+                        if y_values:
+                            # Add the line connecting points
+                            fig.add_trace(go.Scatter(
+                                x=list(range(len(x_values))),
+                                y=y_values,
+                                mode='lines+markers',
+                                line=dict(color='gray', width=2),
+                                marker=dict(
+                                    size=10,
+                                    color=colors,
+                                    symbol='circle',
+                                    line=dict(color='white', width=1)
+                                ),
+                                text=hover_texts,
+                                hoverinfo='text'
+                            ))
+                            
+                            # Update layout
+                            fig.update_layout(
+                                height=400,
+                                margin=dict(l=50, r=50, t=30, b=100),
+                                showlegend=False,
+                                xaxis=dict(
+                                    ticktext=x_values,
+                                    tickvals=list(range(len(x_values))),
+                                    tickangle=45,
+                                    title="",
+                                    gridcolor='rgba(128, 128, 128, 0.2)',
+                                    showgrid=True,
+                                ),
+                                yaxis=dict(
+                                    title="Value",
+                                    gridcolor='rgba(128, 128, 128, 0.2)',
+                                    showgrid=True,
+                                    zeroline=False
+                                ),
+                                plot_bgcolor='white',
+                                paper_bgcolor='white'
+                            )
+                            
+                            # Display the figure
+                            st.plotly_chart(fig, use_container_width=True)
+                            
+                            # Add legend
+                            with st.expander("How to read the results"):
+                                st.markdown("""
+                                ### Understanding Your Test Results
+                                
+                                #### Visual Elements:
+                                - **Connected Line**: Shows the trend across your test values
+                                - **Markers**:
+                                    - 🟢 Green: Value is within normal range
+                                    - 🔴 Red: Value is outside normal range
+                                - **Light Green Areas**: Show the normal range for each test
+                                
+                                #### Reading the Results:
+                                - Each point represents a test value
+                                - The light green areas show the normal ranges
+                                - Points are connected to show the relationship between different tests
+                                - Hover over points to see detailed information
+                                
+                                > 💡 Always consult with your healthcare provider to interpret your test results properly.
+                                """)
                     else:
                         st.info("No numeric test results available for visualization.")
-                        
-                    # Add a legend/guide
-                    with st.expander("How to read the results"):
-                        st.markdown("""
-                        ### Understanding Your Test Results
-                        
-                        #### Visual Elements:
-                        - **Green Bar**: Shows the normal range for the test
-                        - **Marker**: Your actual test value
-                            - 🟢 Green marker: Value is within normal range
-                            - 🔴 Red marker: Value is outside normal range
-                        
-                        #### Reading the Chart:
-                        1. Look at where your marker falls relative to the green bar
-                        2. Check the status indicator below each chart
-                        3. Compare your value with the reference range
-                        
-                        #### Status Indicators:
-                        - **NORMAL**: Your value is within the expected range
-                        - **OUT OF RANGE**: Your value is either higher or lower than the expected range
-                        
-                        > 💡 Always consult with your healthcare provider to interpret your test results properly.
-                        """)
 
                 with viz_tab2:
                     st.subheader("Detailed Comparison View")
@@ -685,42 +694,60 @@ def main():
                     if not filtered_results:
                         st.info("No results match your filter criteria.")
                     
-                    # Add help information
-                    with st.expander("How to read the results"):
-                        st.markdown("""
-                        - **Gauge Charts**: Show where your value falls within the reference range
-                        - **Green Zone**: Indicates the normal reference range
-                        - **Gray Zones**: Indicate values outside the reference range
-                        - **Red Pointer**: Your current value
-                        - **Table View**: Provides detailed information about each test
-                        """)
+                    # Remove duplicate help information section
 
-            # Remove duplicate sections - Keep only one copy of Lab Results Summary and Track Action
+            # Lab Results Summary
             st.subheader("📊 Lab Results Summary")
             try:
                 # Create a summary table
                 summary_data = []
                 for lab_id, lab_data in lab_results_dict.items():
-                    upload_date = lab_data['uploadDate'].strftime('%Y-%m-%d %H:%M:%S') if isinstance(lab_data['uploadDate'], datetime) else lab_data['uploadDate']
-                    
-                    # Count number of tests and abnormal results
-                    num_tests = len(lab_data.get('testResults', []))
-                    abnormal_tests = sum(1 for test in lab_data.get('testResults', []) 
-                                       if test.get('status', '').lower() == 'abnormal')
-                    
-                    summary_data.append({
-                        "Date": upload_date,
-                        "Tests Performed": num_tests,
-                        "Abnormal Results": abnormal_tests
-                    })
+                    # Check if lab_data is a dictionary and has the required fields
+                    if isinstance(lab_data, dict):
+                        # Handle upload date
+                        upload_date = lab_data.get('uploadDate')
+                        if upload_date:
+                            if isinstance(upload_date, datetime):
+                                formatted_date = upload_date.strftime('%Y-%m-%d %H:%M:%S')
+                            elif isinstance(upload_date, str):
+                                try:
+                                    formatted_date = datetime.fromisoformat(upload_date).strftime('%Y-%m-%d %H:%M:%S')
+                                except ValueError:
+                                    formatted_date = upload_date
+                            else:
+                                formatted_date = str(upload_date)
+                        else:
+                            formatted_date = "N/A"
+                        
+                        # Count tests and abnormal results
+                        test_results = lab_data.get('testResults', [])
+                        if isinstance(test_results, list):
+                            num_tests = len(test_results)
+                            abnormal_tests = sum(1 for test in test_results 
+                                               if isinstance(test, dict) and 
+                                               test.get('status', '').lower() == 'abnormal')
+                        else:
+                            num_tests = 0
+                            abnormal_tests = 0
+                        
+                        summary_data.append({
+                            "Date": formatted_date,
+                            "Tests Performed": num_tests,
+                            "Abnormal Results": abnormal_tests
+                        })
                 
                 if summary_data:
-                    st.dataframe(pd.DataFrame(summary_data))
+                    df = pd.DataFrame(summary_data)
+                    # Sort by date in descending order
+                    df['Date'] = pd.to_datetime(df['Date'], errors='coerce')
+                    df = df.sort_values('Date', ascending=False)
+                    df['Date'] = df['Date'].dt.strftime('%Y-%m-%d %H:%M:%S')
+                    st.dataframe(df, use_container_width=True)
                 else:
                     st.info("No lab results available yet.")
             except Exception as e:
-                st.error(f"Error loading lab results summary: {str(e)}")
-                logger.error(f"Error loading lab results summary: {str(e)}")
+                logger.error(f"Error in lab results summary: {str(e)}")
+                st.warning("Unable to display lab results summary at this time.")
 
             # Track Action Section
             st.subheader("Track Health Action")

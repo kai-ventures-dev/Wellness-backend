@@ -297,23 +297,32 @@ async def upload_files(
         raise HTTPException(status_code=500, detail=f"An unexpected error occurred: {str(e)}")
 
 @router.get("/files")
-async def list_files(user_id: str = Query(..., description="User ID to filter files (UUID format, e.g., d1677f8f-2f4d-410d-a17e-c2ea37b35d9a)")):
+async def list_files(user_id: str = Query(..., description="User ID to list files for")):
     """List all files for a specific user"""
-    if not validate_user(user_id):
-        return JSONResponse(
-            status_code=400,
-            content={"error": "Invalid user ID format. User ID should be in UUID format (e.g., d1677f8f-2f4d-410d-a17e-c2ea37b35d9a)"}
-        )
-
     try:
+        # First check if user exists in Firebase Auth
+        try:
+            auth.get_user(user_id)
+        except auth.UserNotFoundError:
+            return JSONResponse(
+                status_code=404,
+                content={"error": f"User not found with ID: {user_id}"}
+            )
+        except Exception as auth_error:
+            logger.error(f"Error verifying user: {str(auth_error)}")
+            return JSONResponse(
+                status_code=500,
+                content={"error": f"Error verifying user: {str(auth_error)}"}
+            )
+
         # Get Firebase Storage files
         files = firebase_handler.list_files(f"uploads/{user_id}")
         
         if not files:
             return JSONResponse(
-                status_code=404,
+                status_code=200,  # Changed to 200 as empty result is not an error
                 content={
-                    "error": f"No files found for user ID: {user_id}",
+                    "message": f"No files found for user ID: {user_id}",
                     "files": [],
                     "count": 0
                 }
@@ -324,10 +333,11 @@ async def list_files(user_id: str = Query(..., description="User ID to filter fi
             "count": len(files)
         }
     except Exception as e:
+        logger.error(f"Error listing files: {str(e)}")
         return JSONResponse(
             status_code=500,
             content={"error": f"Failed to list files: {str(e)}"}
-        ) 
+        )
 
 @router.post("/standardize-vital-signs")
 async def standardize_vital_signs_route(vital_signs: List[Dict[str, str]]):
