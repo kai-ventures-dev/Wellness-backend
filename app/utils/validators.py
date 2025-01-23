@@ -1,4 +1,4 @@
-import magic
+import filetype
 from pathlib import Path
 from fastapi import UploadFile, HTTPException
 from ..config import ALLOWED_EXTENSIONS, ALLOWED_MIME_TYPES
@@ -21,21 +21,22 @@ def validate_file(file: UploadFile) -> bool:
         if file_ext not in ALLOWED_EXTENSIONS:
             raise HTTPException(
                 status_code=400,
-                detail=(
-                    f"File type '{file_ext}' is not supported. "
-                    f"Supported file types are: {', '.join(ALLOWED_EXTENSIONS)}"
-                )
+                detail=f"File type '{file_ext}' is not supported. Supported file types are: {', '.join(ALLOWED_EXTENSIONS)}"
             )
         
-        # Check mime type
-        mime_type = magic.from_buffer(first_chunk, mime=True)
-        if mime_type == 'application/x-empty':
+        # Check file type
+        kind = filetype.guess(first_chunk)
+        if kind is None:
+            # For text files and other types that filetype might not detect
+            if file_ext in ['.txt', '.doc', '.docx']:
+                return True
+                
             raise HTTPException(
                 status_code=400,
-                detail="The uploaded file is empty. Please upload a valid file with content."
+                detail="Cannot determine file type. Please upload a valid file."
             )
             
-        if mime_type not in ALLOWED_MIME_TYPES:
+        if kind.mime not in ALLOWED_MIME_TYPES:
             readable_mime = {
                 'image/jpeg': 'JPEG image',
                 'image/png': 'PNG image',
@@ -45,14 +46,11 @@ def validate_file(file: UploadFile) -> bool:
                 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'Word document (.docx)'
             }
             supported_types = ', '.join(readable_mime.values())
-            detected_type = readable_mime.get(mime_type, mime_type)
+            detected_type = readable_mime.get(kind.mime, kind.mime)
             
             raise HTTPException(
                 status_code=400,
-                detail=(
-                    f"Invalid file type detected: {detected_type}. "
-                    f"Supported file types are: {supported_types}"
-                )
+                detail=f"Invalid file type detected: {detected_type}. Supported file types are: {supported_types}"
             )
         
         return True
@@ -63,4 +61,4 @@ def validate_file(file: UploadFile) -> bool:
         raise HTTPException(
             status_code=400,
             detail=f"Error validating file: {str(e)}"
-        ) 
+        )
