@@ -1,5 +1,6 @@
 import uvicorn
-from app.api.routes.routes_m import router
+from app.api.routes.routes_m import router as main_router
+from app.api.routes.health_tracking import router as health_router
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -21,7 +22,8 @@ app.add_middleware(
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 
 # Include routers
-app.include_router(router, prefix="/api")
+app.include_router(main_router, prefix="/api")
+app.include_router(health_router, prefix="/api/health")
 
 # Serve index.html at root
 @app.get("/")

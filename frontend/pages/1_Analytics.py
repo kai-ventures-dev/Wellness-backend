@@ -5,8 +5,68 @@ from datetime import datetime
 import re
 import logging
 import firebase_admin
-from firebase_admin import firestore
+from firebase_admin import firestore, auth
 import os
+import requests
+
+def get_improvement_recommendations(test_name, current_value, reference_range):
+    """Get recommended actions for improving a test value"""
+    recommendations = {
+        'Cholesterol': {
+            'HIGH': {
+                'actions': [
+                    {'category': 'Physical Activity', 'action': 'Regular aerobic exercise', 'frequency': '30 mins, 5 times/week', 'impact': '5-10% reduction in 3 months'},
+                    {'category': 'Dietary Behaviors', 'action': 'Reduce saturated fats', 'frequency': 'Daily', 'impact': '10-15% reduction in 6 months'},
+                    {'category': 'Dietary Behaviors', 'action': 'Increase fiber intake', 'frequency': '25-30g daily', 'impact': '3-5% reduction in 3 months'}
+                ],
+                'timeline': '3-6 months for significant improvement'
+            },
+            'LOW': {
+                'actions': [
+                    {'category': 'Dietary Behaviors', 'action': 'Increase healthy fats', 'frequency': 'Daily', 'impact': '5-10% increase in 3 months'},
+                    {'category': 'Lifestyle Factors', 'action': 'Regular meals', 'frequency': '3-4 times daily', 'impact': '3-5% improvement in 2 months'}
+                ],
+                'timeline': '2-3 months for improvement'
+            }
+        },
+        'Glucose': {
+            'HIGH': {
+                'actions': [
+                    {'category': 'Physical Activity', 'action': 'Post-meal walks', 'frequency': '15 mins after meals', 'impact': '10-20% reduction in glucose spikes'},
+                    {'category': 'Dietary Behaviors', 'action': 'Low glycemic index foods', 'frequency': 'Every meal', 'impact': '15-25% reduction in average levels'}
+                ],
+                'timeline': '2-4 weeks for noticeable improvement'
+            }
+        }
+    }
+    
+    try:
+        range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', reference_range)
+        if range_match:
+            min_val = float(range_match.group(1))
+            max_val = float(range_match.group(2))
+            current = float(current_value.split()[0])
+            
+            if current > max_val:
+                status = 'HIGH'
+            elif current < min_val:
+                status = 'LOW'
+            else:
+                return None
+            
+            test_key = next((key for key in recommendations.keys() 
+                           if key.lower() in test_name.lower()), None)
+            
+            if test_key and status in recommendations[test_key]:
+                return {
+                    'status': status,
+                    'current': current,
+                    'target_range': f"{min_val}-{max_val}",
+                    **recommendations[test_key][status]
+                }
+    except (ValueError, AttributeError):
+        pass
+    return None
 
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
@@ -255,6 +315,239 @@ try:
             st.warning("Unable to display lab results summary at this time.")
     else:
         st.info("No lab results available. Please upload medical documents to view analytics.")
+
+    # Update the Impact Analysis Section
+    st.subheader("Health Impact Analysis (AI-Powered)")
+
+    try:
+        # Get the current user's ID token
+        id_token = st.session_state.user['idToken']
+        user_id = st.session_state.user['localId']
+        
+        # Call the impact analysis endpoint
+        response = requests.get(
+            f"http://localhost:8080/api/health/impact-analysis/{user_id}",
+            headers={'Authorization': f'Bearer {id_token}'}
+        )
+        
+        if response.status_code == 200:
+            analysis_data = response.json()
+            
+            if analysis_data.get("status") == "no_actions":
+                st.info(analysis_data.get("message", "No health actions recorded yet."))
+                
+                # Display getting started recommendations
+                st.markdown("### Getting Started")
+                for rec in analysis_data.get("recommendations", []):
+                    with st.expander(f"🎯 {rec.get('category', 'General')}"):
+                        st.markdown(f"""
+                        #### How to Begin
+                        {rec.get('description', '')}
+                        
+                        #### Next Steps
+                        {rec.get('benefits', '')}
+                        
+                        #### Timeline
+                        {rec.get('timeline', '')}
+                        """)
+            
+            elif analysis_data.get("status") == "no_results":
+                st.info(analysis_data.get("message", "No lab results found for analysis."))
+            
+            elif analysis_data.get("status") == "analysis_error":
+                st.warning(analysis_data.get("message", "Analysis is currently unavailable."))
+                if st.checkbox("Show error details"):
+                    st.error(f"Error: {analysis_data.get('error', 'Unknown error')}")
+            
+            else:
+                # Create tabs for different views
+                analysis_tabs = st.tabs(["Summary", "Test Analysis", "Recommendations"])
+                
+                with analysis_tabs[0]:
+                    st.markdown("""
+                    ### AI Analysis Summary
+                    Our AI has analyzed your lab results and health actions to provide personalized insights.
+                    Below are key findings and recommendations for improving your health metrics.
+                    """)
+                    
+                    # Display correlations if available
+                    correlations = analysis_data.get("correlations", {})
+                    if correlations and isinstance(correlations, dict):
+                        st.markdown("#### Key Findings")
+                        for action_type, details in correlations.items():
+                            if isinstance(details, dict):
+                                frequency = details.get('frequency', 0)
+                                correlation_text = details.get('correlation', 'No correlation data available')
+                                
+                                st.markdown(f"""
+                                - **{action_type}** (Frequency: {frequency}/week)
+                                  {correlation_text}
+                                """)
+                    elif isinstance(correlations, list):
+                        # Handle the old format for backward compatibility
+                        st.markdown("#### Key Findings")
+                        for correlation in correlations:
+                            if isinstance(correlation, dict):
+                                action = correlation.get('action_type', 'Unknown Action')
+                                strength = correlation.get('strength', 'unknown')
+                                direction = correlation.get('direction', 'unknown')
+                                test = correlation.get('test_name', 'Unknown Test')
+                                
+                                st.markdown(f"""
+                                - **{action}** shows a {strength.lower()} 
+                                {direction.lower()} impact on {test}
+                                """)
+                
+                with analysis_tabs[1]:
+                    st.markdown("### Detailed Test Analysis")
+                    
+                    # Display test analysis
+                    test_analysis = analysis_data.get("test_analysis", {})
+                    if isinstance(test_analysis, dict):
+                        for test_name, analysis in test_analysis.items():
+                            if isinstance(analysis, dict):
+                                with st.expander(f"📊 {test_name}"):
+                                    # Get the analysis text
+                                    analysis_text = analysis.get('analysis', 'No analysis available')
+                                    status = analysis.get('status', 'No status available')
+                                    recommendations = analysis.get('recommendations', 'No recommendations available')
+                                    
+                                    # Display the analysis in a structured format
+                                    st.markdown(f"""
+                                    #### Current Status
+                                    {status}
+                                    
+                                    #### Analysis
+                                    {analysis_text}
+                                    
+                                    #### Recommendations
+                                    {recommendations}
+                                    """)
+                                    
+                                    # If there are specific metrics, display them
+                                    metrics = analysis.get('metrics', {})
+                                    if isinstance(metrics, dict) and metrics:
+                                        cols = st.columns(len(metrics))
+                                        for i, (metric_name, value) in enumerate(metrics.items()):
+                                            with cols[i]:
+                                                st.metric(
+                                                    label=metric_name.replace('_', ' ').title(),
+                                                    value=value
+                                                )
+                
+                with analysis_tabs[2]:
+                    st.markdown("### Personalized Recommendations")
+                    
+                    # Display recommendations
+                    recommendations = analysis_data.get("recommendations", [])
+                    if isinstance(recommendations, list):
+                        for rec in recommendations:
+                            if isinstance(rec, dict):
+                                category = rec.get('category', 'General')
+                                with st.expander(f"🎯 {category} Recommendations"):
+                                    st.markdown(f"""
+                                    #### Actions to Take
+                                    {rec.get('description', 'No description available')}
+                                    
+                                    #### Expected Benefits
+                                    {rec.get('benefits', 'No benefits data available')}
+                                    
+                                    #### Timeline
+                                    {rec.get('timeline', 'No timeline available')}
+                                    """)
+                    
+                    # Display improvement timeline
+                    timeline = analysis_data.get("timeline", {})
+                    if isinstance(timeline, dict) and timeline.get("milestones"):
+                        st.markdown("### Expected Timeline for Improvements")
+                        milestones = timeline.get("milestones", [])
+                        
+                        if isinstance(milestones, list) and milestones:
+                            dates = []
+                            descriptions = []
+                            
+                            for milestone in milestones:
+                                if isinstance(milestone, dict):
+                                    dates.append(milestone.get("date", "No date"))
+                                    descriptions.append(milestone.get("description", "No description"))
+                            
+                            if dates and descriptions:
+                                df = pd.DataFrame({
+                                    "Date": dates,
+                                    "Milestone": descriptions
+                                })
+                                
+                                st.dataframe(
+                                    df,
+                                    column_config={
+                                        "Date": "Expected Date",
+                                        "Milestone": "Expected Improvement"
+                                    },
+                                    use_container_width=True
+                                )
+        else:
+            st.error("Failed to fetch AI analysis. Please try again later.")
+            
+    except Exception as e:
+        logger.error(f"Error in impact analysis section: {str(e)}")
+        st.error(f"Error analyzing health data: {str(e)}")
+
+    # Improvement Recommendations Section
+    st.subheader("Test Improvement Recommendations")
+    
+    if test_data:
+        recommendations_found = False
+        for test in test_data:
+            recommendations = get_improvement_recommendations(
+                test.get('name', ''),
+                test.get('value', ''),
+                test.get('range', '')
+            )
+            
+            if recommendations:
+                recommendations_found = True
+                with st.expander(f"🎯 {test['name']} Improvement Plan"):
+                    st.markdown(f"""
+                    ### Current Status
+                    - Current Value: {test['value']}
+                    - Target Range: {recommendations['target_range']}
+                    - Status: {recommendations['status']}
+                    
+                    ### Expected Timeline
+                    {recommendations['timeline']}
+                    
+                    ### Recommended Actions
+                    """)
+                    
+                    # Create a DataFrame for actions
+                    actions_df = pd.DataFrame(recommendations['actions'])
+                    
+                    # Style the DataFrame
+                    def highlight_category(val):
+                        colors = {
+                            'Physical Activity': 'background-color: #e3f2fd',
+                            'Dietary Behaviors': 'background-color: #f1f8e9',
+                            'Lifestyle Factors': 'background-color: #fff3e0'
+                        }
+                        return colors.get(val, '')
+                    
+                    styled_df = actions_df.style.map(
+                        highlight_category, 
+                        subset=['category']
+                    )
+                    
+                    st.dataframe(styled_df, use_container_width=True)
+                    
+                    st.markdown("""
+                    ### Tracking Progress
+                    To see the impact of these actions:
+                    1. Track your recommended actions in the Health Tracking page
+                    2. Get new lab tests after the suggested timeline
+                    3. Return here to see your progress
+                    """)
+        
+        if not recommendations_found:
+            st.info("All your test results are within normal ranges. Keep up the good work!")
 
 except Exception as e:
     st.error(f"Error loading analytics: {str(e)}")
