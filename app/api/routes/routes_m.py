@@ -17,6 +17,9 @@ from openai import OpenAI
 import firebase_admin
 from firebase_admin import auth, firestore
 from ...config import FIREBASE_CONFIG
+from flask import Blueprint, request, jsonify, send_from_directory
+from werkzeug.utils import secure_filename
+import tempfile
 
 # Set up logging
 logger = logging.getLogger(__name__)
@@ -460,3 +463,189 @@ async def get_lab_result(
     except Exception as e:
         logger.error(f"Error retrieving lab result: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve lab result: {str(e)}")
+
+routes_blueprint = Blueprint('routes', __name__)
+
+@routes_blueprint.route('/upload', methods=['POST'])
+async def upload_files():
+    try:
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        # Verify Firebase token
+        token = authorization.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+        except Exception as e:
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
+
+        # Get user ID from token
+        user_id = decoded_token['uid']
+
+        # Check if files were uploaded
+        if 'files' not in request.files:
+            return jsonify({'error': 'No files uploaded'}), 400
+
+        files = request.files.getlist('files')
+        if not files:
+            return jsonify({'error': 'No files selected'}), 400
+
+        combined_text = []
+        cloud_paths = []
+        skipped_files = []
+        medical_files = []
+        temp_path = None
+
+        for file in files:
+            if file.filename == '':
+                continue
+
+            try:
+                # Create temporary file
+                temp_dir = tempfile.mkdtemp()
+                temp_path = os.path.join(temp_dir, secure_filename(file.filename))
+                file.save(temp_path)
+
+                # Process file with OCR
+                ocr_result = await process_file(temp_path)
+                
+                # Extract text
+                extracted_text = ""
+                if isinstance(ocr_result, dict):
+                    if "text" in ocr_result:
+                        extracted_text = ocr_result["text"]
+                    elif "content" in ocr_result:
+                        text_parts = []
+                        for item in ocr_result["content"]:
+                            if isinstance(item, dict) and "content" in item:
+                                text_parts.append(item["content"])
+                        extracted_text = "\n\n".join(text_parts)
+
+                if extracted_text:
+                    # Check if file contains medical data
+                    if await has_medical_data(extracted_text):
+                        combined_text.append(extracted_text)
+                        
+                        # Generate unique filename
+                        unique_filename = generate_unique_filename(file.filename)
+                        
+                        # Upload to Firebase Storage
+                        cloud_path = f"uploads/{user_id}/{unique_filename}"
+                        download_url = firebase_handler.upload_file(temp_path, cloud_path)
+                        
+                        # Store document info in Firestore
+                        doc_ref = db.collection('users').document(user_id).collection('documents').add({
+                            'filename': file.filename,
+                            'savedAs': unique_filename,
+                            'uploadDate': firestore.SERVER_TIMESTAMP,
+                            'extractedText': extracted_text,
+                            'storageUrl': download_url,
+                            'status': 'processed'
+                        })
+                        
+                        cloud_paths.append({
+                            "filename": file.filename,
+                            "saved_as": unique_filename,
+                            "storage_url": download_url,
+                            "doc_id": doc_ref.id
+                        })
+                        medical_files.append(file.filename)
+                    else:
+                        skipped_files.append(file.filename)
+
+            except Exception as e:
+                logger.error(f"Error processing file {file.filename}: {str(e)}")
+                skipped_files.append(file.filename)
+            finally:
+                # Clean up temporary files
+                if temp_path and os.path.exists(temp_path):
+                    os.remove(temp_path)
+                if temp_dir and os.path.exists(temp_dir):
+                    os.rmdir(temp_dir)
+
+        # Analyze the combined text
+        analysis_result = None
+        if combined_text:
+            merged_text = "\n\n=== Next Document ===\n\n".join(combined_text)
+            analysis_result = lab_analyzer.analyze_text(merged_text)
+            
+            # Store lab results in Firestore
+            if analysis_result.get("status") == "success":
+                try:
+                    # Create a new lab result document
+                    lab_result_data = {
+                        'uploadDate': firestore.SERVER_TIMESTAMP,
+                        'testResults': analysis_result.get("analysis", {}).get("test_results", []),
+                        'abnormalValues': analysis_result.get("analysis", {}).get("abnormal_values", []),
+                        'vitalSigns': analysis_result.get("analysis", {}).get("vital_signs", []),
+                        'summary': analysis_result.get("analysis", {}).get("summary", []),
+                        'status': 'processed',
+                    }
+                    
+                    # Add to labResults collection
+                    lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
+                    
+                    # Update the analysis result with the document reference
+                    analysis_result["lab_result_id"] = lab_ref.id
+                except Exception as e:
+                    logger.error(f"Error storing lab results: {str(e)}")
+                    analysis_result["lab_storage_error"] = str(e)
+
+        # Prepare response data
+        if combined_text:
+            response_data = {
+                "user_id": user_id,
+                "total_files": len(files),
+                "medical_files": medical_files,
+                "skipped_files": skipped_files,
+                "files": cloud_paths,
+                "analysis": analysis_result
+            }
+        else:
+            response_data = {
+                "user_id": user_id,
+                "total_files": len(files),
+                "medical_files": [],
+                "skipped_files": skipped_files,
+                "files": cloud_paths,
+                "message": "No medical data found in the uploaded files"
+            }
+
+        return jsonify(response_data), 200
+
+    except Exception as e:
+        logger.error(f"Error processing files: {str(e)}")
+        return jsonify({'error': f'Error processing files: {str(e)}'}), 500
+
+@routes_blueprint.route('/files/<user_id>', methods=['GET'])
+def list_files(user_id):
+    try:
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        # Verify Firebase token
+        token = authorization.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+            if decoded_token['uid'] != user_id:
+                return jsonify({'error': 'User ID mismatch'}), 403
+        except Exception as e:
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
+
+        # Get documents from Firestore
+        docs = db.collection('users').document(user_id).collection('documents').stream()
+        
+        files = []
+        for doc in docs:
+            doc_data = doc.to_dict()
+            doc_data['id'] = doc.id
+            files.append(doc_data)
+
+        return jsonify({'files': files}), 200
+
+    except Exception as e:
+        return jsonify({'error': f'Error listing files: {str(e)}'}), 500

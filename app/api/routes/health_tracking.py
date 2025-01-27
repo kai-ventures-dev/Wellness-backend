@@ -1,256 +1,180 @@
-from fastapi import APIRouter, HTTPException, Header
-from typing import Optional
-from datetime import datetime, timedelta
-from pydantic import BaseModel
+from flask import Blueprint, request, jsonify
 from firebase_admin import auth, firestore
 import logging
-import pandas as pd
-from scipy import stats
-import numpy as np
+from datetime import datetime, timedelta
 from ..services.gpt_analysis import analyze_health_data
 
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+# Initialize Firestore client
 db = firestore.client()
 
-class HealthImpact(BaseModel):
-    energy_level: str
-    mood: str
-    pain_level: Optional[str] = None
+health_blueprint = Blueprint('health', __name__)
 
-class HealthAction(BaseModel):
-    category: str
-    type: str
-    timestamp: datetime
-    notes: Optional[str] = None
-    impact: HealthImpact
-    duration: Optional[int] = None
-    intensity: Optional[str] = None
-    activity_type: Optional[str] = None
-    steps: Optional[int] = None
-    sleep_hours: Optional[float] = None
-    sleep_quality: Optional[str] = None
-    quantity: Optional[float] = None
-    unit: Optional[str] = None
-
-@router.post("/track-action/{user_id}")
-async def track_health_action(
-    user_id: str,
-    action: HealthAction,
-    authorization: str = Header(None)
-):
+@health_blueprint.route('/track-action/<user_id>', methods=['POST'])
+def track_health_action(user_id):
     try:
-        # Verify Firebase token
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
         if not authorization or not authorization.startswith('Bearer '):
-            raise HTTPException(status_code=401, detail="Missing or invalid authorization header")
-        
-        token = authorization.split('Bearer ')[1]
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        # Verify Firebase token
+        token = authorization.split(' ')[1]
         try:
             decoded_token = auth.verify_id_token(token)
             if decoded_token['uid'] != user_id:
-                raise HTTPException(status_code=403, detail="Unauthorized access")
+                return jsonify({'error': 'User ID mismatch'}), 403
         except Exception as e:
-            raise HTTPException(status_code=401, detail="Invalid token")
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
 
-        # Store action in Firestore
-        action_data = action.dict()
-        action_data['timestamp'] = action.timestamp  # Convert to Firestore timestamp
+        # Get request data
+        data = request.get_json()
         
-        doc_ref = db.collection('users').document(user_id).collection('health_actions').add(action_data)
-        
-        return {
-            "status": "success",
-            "message": "Health action tracked successfully",
-            "action_id": doc_ref[1].id
-        }
-        
-    except HTTPException as he:
-        raise he
+        # Store in Firestore
+        doc_ref = db.collection('users').document(user_id).collection('health_actions').document()
+        doc_ref.set({
+            'timestamp': firestore.SERVER_TIMESTAMP,
+            'action_type': data.get('action_type'),
+            'value': data.get('value'),
+            'unit': data.get('unit'),
+            'notes': data.get('notes', '')
+        })
+
+        return jsonify({'message': 'Health action tracked successfully', 'id': doc_ref.id}), 200
+
     except Exception as e:
-        logger.error(f"Error tracking health action: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
+        return jsonify({'error': f'Error tracking health action: {str(e)}'}), 500
 
-@router.get("/actions/{user_id}")
-async def get_health_actions(
-    user_id: str,
-    start_date: Optional[str] = None,
-    end_date: Optional[str] = None,
-    authorization: str = Header(None)
-):
+@health_blueprint.route('/actions/<user_id>', methods=['GET'])
+def get_health_actions(user_id):
     try:
-        # Verify Firebase token
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
         if not authorization or not authorization.startswith('Bearer '):
-            raise HTTPException(status_code=401, detail="Missing or invalid authorization header")
-        
-        token = authorization.split('Bearer ')[1]
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        # Verify Firebase token
+        token = authorization.split(' ')[1]
         try:
             decoded_token = auth.verify_id_token(token)
             if decoded_token['uid'] != user_id:
-                raise HTTPException(status_code=403, detail="Unauthorized access")
+                return jsonify({'error': 'User ID mismatch'}), 403
         except Exception as e:
-            raise HTTPException(status_code=401, detail="Invalid token")
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
+
+        # Get query parameters
+        start_date = request.args.get('start_date')
+        end_date = request.args.get('end_date')
 
         # Query Firestore
         query = db.collection('users').document(user_id).collection('health_actions')
-        
         if start_date:
-            start_datetime = datetime.fromisoformat(start_date)
-            query = query.where('timestamp', '>=', start_datetime)
-        
+            query = query.where('timestamp', '>=', start_date)
         if end_date:
-            end_datetime = datetime.fromisoformat(end_date)
-            query = query.where('timestamp', '<=', end_datetime)
+            query = query.where('timestamp', '<=', end_date)
         
-        # Execute query
-        actions = query.stream()
-        
-        # Convert to list of dictionaries
-        action_list = []
-        for action in actions:
-            action_data = action.to_dict()
-            action_data['id'] = action.id
-            # Convert timestamp to ISO format string
-            if 'timestamp' in action_data:
-                action_data['timestamp'] = action_data['timestamp'].isoformat()
-            action_list.append(action_data)
-        
-        return {
-            "status": "success",
-            "actions": action_list
-        }
-        
-    except HTTPException as he:
-        raise he
-    except Exception as e:
-        logger.error(f"Error retrieving health actions: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
+        actions = []
+        for doc in query.stream():
+            action_data = doc.to_dict()
+            action_data['id'] = doc.id
+            actions.append(action_data)
 
-@router.get("/impact-analysis/{user_id}")
-async def get_impact_analysis(user_id: str, authorization: str = Header(None)):
-    """
-    Get impact analysis of health actions on lab results using GPT
-    """
-    try:
-        # Verify Firebase token
-        token = authorization.split('Bearer ')[1]
-        decoded_token = auth.verify_id_token(token)
-        
-        if decoded_token['uid'] != user_id:
-            raise HTTPException(status_code=403, detail="Unauthorized access")
-        
-        # Get lab results
-        lab_results = []
-        lab_docs = db.collection('users').document(user_id).collection('labResults').stream()
-        for doc in lab_docs:
-            lab_data = doc.to_dict()
-            if isinstance(lab_data, dict) and 'testResults' in lab_data:
-                for test in lab_data['testResults']:
-                    if isinstance(test, dict):
-                        lab_results.append({
-                            'name': str(test.get('name', '')),
-                            'value': str(test.get('value', '')),
-                            'range': str(test.get('range', '')),
-                            'date': str(lab_data.get('uploadDate', ''))
-                        })
-        
-        # Get health actions for the last 90 days
-        cutoff_date = datetime.now() - timedelta(days=90)
-        action_docs = (
-            db.collection('users').document(user_id)
-            .collection('health_actions')
-            .stream()
-        )
-        
-        # Group actions by type and calculate frequency
-        action_counts = {}
-        for doc in action_docs:
-            try:
-                action = doc.to_dict()
-                logger.info(f"Raw action data: {action}")  # Log raw action data
-                
-                if not isinstance(action, dict):
-                    continue
-                
-                # Check for both possible field names
-                action_type = str(action.get('actionType', action.get('type', '')))
-                if not action_type:
-                    logger.warning(f"No action type found in document: {action}")
-                    continue
-                    
-                timestamp = action.get('timestamp')
-                
-                # Convert Firestore timestamp to datetime if needed
-                if hasattr(timestamp, 'timestamp'):
-                    timestamp = datetime.fromtimestamp(timestamp.timestamp())
-                elif isinstance(timestamp, str):
-                    timestamp = datetime.fromisoformat(timestamp)
-                
-                # Only count actions within the last 90 days
-                if timestamp and timestamp >= cutoff_date:
-                    if action_type not in action_counts:
-                        action_counts[action_type] = 0
-                    action_counts[action_type] += 1
-            except Exception as e:
-                logger.error(f"Error processing action document: {str(e)}")
-                continue
-        
-        logger.info(f"Processed action counts: {action_counts}")  # Log processed counts
-        
-        # If no health actions found, return appropriate message
-        if not action_counts:
-            return {
-                "message": "No health actions recorded yet. Start tracking your health actions to see their impact on your test results.",
-                "status": "no_actions",
-                "test_analysis": {},
-                "correlations": [],
-                "recommendations": [
-                    {
-                        "category": "Getting Started",
-                        "description": "To begin analyzing the impact of your actions on health metrics:",
-                        "benefits": "1. Go to the Health Tracking page\n2. Start recording your daily health activities\n3. Return here after a few weeks to see the analysis",
-                        "timeline": "Analysis will be available once you have recorded some health actions"
-                    }
-                ]
-            }
-        
-        # Convert to weekly frequency
-        weeks = 90 / 7
-        health_actions = [
-            {
-                'type': action_type,  # Use the action type as is
-                'frequency': round(count / weeks, 1)
-            }
-            for action_type, count in action_counts.items()
-        ]
-        
-        logger.info(f"Formatted health actions: {health_actions}")  # Log formatted actions
-        
-        if not lab_results:
-            return {
-                "message": "No lab results found for analysis",
-                "status": "no_results",
-                "correlations": [],
-                "recommendations": []
-            }
-        
-        # Get GPT analysis if we have both lab results and actions
-        try:
-            analysis = await analyze_health_data(lab_results, health_actions)
-            return analysis
-        except Exception as e:
-            logger.error(f"GPT analysis failed: {str(e)}")
-            return {
-                "message": "Analysis is currently unavailable. Please try again later.",
-                "status": "analysis_error",
-                "error": str(e),
-                "test_analysis": {},
-                "correlations": [],
-                "recommendations": []
-            }
-            
+        return jsonify({'actions': actions}), 200
+
     except Exception as e:
-        logger.error(f"Error in impact analysis: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e)) 
+        return jsonify({'error': f'Error retrieving health actions: {str(e)}'}), 500
+
+@health_blueprint.route('/impact-analysis/<user_id>', methods=['GET'])
+async def get_impact_analysis(user_id):
+    try:
+        print("Starting impact analysis for user:", user_id)
+        # Get authorization header
+        auth_header = request.headers.get('Authorization')
+        print("Auth header:", auth_header)
+        if not auth_header or not auth_header.startswith('Bearer '):
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        # Get token
+        token = auth_header.split(' ')[1]
+        print("Token extracted")
+        
+        # Verify Firebase token
+        try:
+            print("Verifying token...")
+            decoded_token = auth.verify_id_token(token)
+            token_user_id = decoded_token['uid']
+            print("Token verified for user:", token_user_id)
+            
+            # Verify user has access
+            if token_user_id != user_id:
+                return jsonify({'error': 'Unauthorized access'}), 403
+                
+        except Exception as e:
+            print("Token verification failed:", str(e))
+            logger.error(f"Token verification failed: {str(e)}")
+            return jsonify({'error': 'Invalid token'}), 401
+
+        try:
+            print("Getting lab results...")
+            # Get lab results
+            lab_results = []
+            lab_docs = db.collection('users').document(user_id).collection('labResults').stream()
+            for doc in lab_docs:
+                lab_data = doc.to_dict()
+                if lab_data.get('testResults'):
+                    lab_results.extend(lab_data['testResults'])
+            print("Found lab results:", len(lab_results))
+
+            print("Getting health actions...")
+            # Get health actions
+            actions = []
+            action_docs = db.collection('users').document(user_id).collection('health_actions').stream()
+            for doc in action_docs:
+                action_data = doc.to_dict()
+                actions.append(action_data)
+            print("Found actions:", len(actions))
+
+            if not lab_results:
+                print("No lab results found")
+                return jsonify({
+                    'status': 'no_results',
+                    'message': 'No lab results found for analysis.'
+                })
+
+            if not actions:
+                print("No actions found")
+                return jsonify({
+                    'status': 'no_actions',
+                    'message': 'No health actions recorded yet.',
+                    'recommendations': [
+                        {
+                            'category': 'Getting Started',
+                            'description': 'Start tracking your daily health activities.',
+                            'benefits': 'Regular tracking helps identify patterns and improvements.',
+                            'timeline': 'Begin with one activity type and expand over time.'
+                        }
+                    ]
+                })
+
+            print("Starting analysis...")
+            # Perform analysis
+            analysis_result = await analyze_health_data(lab_results, actions)
+            print("Analysis complete:", analysis_result)
+            return jsonify(analysis_result)
+
+        except Exception as e:
+            print("Error in impact analysis:", str(e))
+            logger.error(f"Error in impact analysis: {str(e)}")
+            return jsonify({
+                'status': 'analysis_error',
+                'message': 'Unable to complete impact analysis.',
+                'error': str(e)
+            }), 500
+
+    except Exception as e:
+        print("Outer exception:", str(e))
+        logger.error(f"Impact analysis error: {str(e)}")
+        return jsonify({'error': str(e)}), 500 

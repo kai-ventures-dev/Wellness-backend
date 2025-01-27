@@ -1,39 +1,25 @@
-import uvicorn
-from app.api.routes.routes_m import router as main_router
-from app.api.routes.health_tracking import router as health_router
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from flask import Flask, send_from_directory
+from flask_cors import CORS
+from app.api.routes.routes_m import routes_blueprint
+from app.api.routes.health_tracking import health_blueprint
 
-# Create FastAPI app
-app = FastAPI(title="Wellness Backend API")
+# Create Flask app
+app = Flask(__name__)
 
-# Add CORS middleware
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Allow all origins in development
-    allow_credentials=False,  # Must be False if allow_origins=["*"]
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Configure CORS
+CORS(app, resources={r"/*": {"origins": "*"}})
 
 # Mount static files
-app.mount("/static", StaticFiles(directory="app/static"), name="static")
+app.static_folder = 'app/static'
 
-# Include routers
-app.include_router(main_router, prefix="/api")
-app.include_router(health_router, prefix="/api/health")
+# Register blueprints
+app.register_blueprint(routes_blueprint, url_prefix='/api')
+app.register_blueprint(health_blueprint, url_prefix='/api/health')
 
 # Serve index.html at root
-@app.get("/")
-async def read_index():
-    return FileResponse('app/static/index.html')
+@app.route('/')
+def read_index():
+    return send_from_directory('app/static', 'index.html')
 
 if __name__ == "__main__":
-    uvicorn.run(
-        "main:app",
-        host="0.0.0.0",
-        port=8080,
-        reload=True  # Enable auto-reload during development
-    )
+    app.run(host="0.0.0.0", port=8080, debug=True)
