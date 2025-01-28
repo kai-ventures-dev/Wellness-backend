@@ -293,30 +293,6 @@ def main():
                             })
                             logger.info(f"Document stored with ID: {doc_ref.id}")
                         
-                        # Store lab results if available
-                        if result.get('analysis') and result['analysis'].get('status') == 'success':
-                            logger.info("Analysis successful, preparing to store lab results")
-                            analysis_data = result['analysis'].get('analysis', {})
-                            logger.info(f"Analysis data: {analysis_data}")
-                            
-                            lab_result_data = {
-                                'uploadDate': datetime.now(),
-                                'sourceDocuments': result.get('medical_files', []),
-                                'testResults': analysis_data.get('test_results', []),
-                                'abnormalValues': analysis_data.get('abnormal_values', []),
-                                'vitalSigns': analysis_data.get('vital_signs', []),
-                                'summary': analysis_data.get('summary', []),
-                                'status': 'processed'
-                            }
-                            logger.info(f"Lab result data to store: {lab_result_data}")
-                            # Add document to labResults collection and get the reference
-                            lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
-                            # The add() method returns a tuple of (document_reference, document_id)
-                            # We need to use the first element (document_reference)
-                            logger.info(f"Lab results stored with ID: {lab_ref[1]}")
-                        else:
-                            logger.info(f"No analysis results to store. Analysis status: {result.get('analysis', {}).get('status')}")
-                        
                         st.success(result.get('message', "Files processed successfully!"))
                         st.rerun()
                         
