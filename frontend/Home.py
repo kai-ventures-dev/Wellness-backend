@@ -130,6 +130,7 @@ def signup():
             return
         
         st.success("Account created successfully! You can now log in.")
+        st.rerun()
         
     except Exception as e:
         error_message = str(e)
@@ -143,43 +144,26 @@ def signup():
 
 def login():
     try:
-        # Sign in user
+        # Sign in with email and password
         user = auth_instance.sign_in_with_email_and_password(
             st.session_state.email,
             st.session_state.password
         )
         
-        # Get user info from Firebase Auth
-        user_info = auth_instance.get_account_info(user['idToken'])
+        # Get the ID token
+        id_token = user['idToken']
         
-        # Get user info from Firestore
-        firestore_user_info = get_user_info(user['localId'])
-        if firestore_user_info:
-            # Update last login
-            db.collection('users').document(user['localId']).update({
-                'lastLogin': datetime.now()
-            })
-            
-            # Store user info in session state
-            st.session_state.user = user
-            st.session_state.user_info = firestore_user_info
-            st.session_state.authentication_status = True
-            st.rerun()
-        else:
-            st.error("Failed to retrieve user information. Please try again.")
-            
+        # Store user info in session state
+        st.session_state.user = user
+        st.session_state.user_id = user['localId']
+        st.session_state.id_token = id_token  # Store the token
+        st.session_state.authentication_status = True
+        
+        return True
     except Exception as e:
-        st.session_state.authentication_status = False
-        error_message = str(e)
-        if "INVALID_PASSWORD" in error_message:
-            st.error("Invalid password. Please try again.")
-        elif "EMAIL_NOT_FOUND" in error_message:
-            st.error("Email not found. Please sign up first.")
-        elif "TOO_MANY_ATTEMPTS_TRY_LATER" in error_message:
-            st.error("Too many failed attempts. Please try again later.")
-        else:
-            st.error(f"Login failed: {error_message}")
-            st.info("Please make sure you have a stable internet connection and try again.")
+        st.error('Login Failed. Please check your credentials.')
+        logger.error(f"Login error: {str(e)}")
+        return False
 
 def logout():
     st.session_state.user = None
@@ -294,31 +278,73 @@ def main():
                     
                     if response.status_code == 200:
                         result = response.json()
+                        logger.info(f"Upload response received: {result.keys()}")
+                        logger.info(f"Response content: {result}")
                         
                         # Store file information in Firestore
-                        for file_info in result.get('results', []):
-                            if file_info.get('status') == 'success':
-                                doc_ref = db.collection('users').document(user_id).collection('documents').add({
-                                    'filename': file_info.get('filename'),
-                                    'uploadDate': datetime.now(),
-                                    'extractedText': file_info.get('extracted_text', ''),
-                                    'status': 'processed'
-                                })
+                        for file_info in result.get('files', []):
+                            logger.info(f"Storing document info: {file_info}")
+                            doc_ref = db.collection('users').document(user_id).collection('documents').add({
+                                'filename': file_info.get('filename'),
+                                'uploadDate': datetime.now(),
+                                'savedAs': file_info.get('saved_as'),
+                                'storageUrl': file_info.get('storage_url'),
+                                'status': 'processed'
+                            })
+                            logger.info(f"Document stored with ID: {doc_ref.id}")
                         
-                        st.success("Files processed and stored successfully!")
+                        # Store lab results if available
+                        if result.get('analysis') and result['analysis'].get('status') == 'success':
+                            logger.info("Analysis successful, preparing to store lab results")
+                            analysis_data = result['analysis'].get('analysis', {})
+                            logger.info(f"Analysis data: {analysis_data}")
+                            
+                            lab_result_data = {
+                                'uploadDate': datetime.now(),
+                                'sourceDocuments': result.get('medical_files', []),
+                                'testResults': analysis_data.get('test_results', []),
+                                'abnormalValues': analysis_data.get('abnormal_values', []),
+                                'vitalSigns': analysis_data.get('vital_signs', []),
+                                'summary': analysis_data.get('summary', []),
+                                'status': 'processed'
+                            }
+                            logger.info(f"Lab result data to store: {lab_result_data}")
+                            # Add document to labResults collection and get the reference
+                            lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
+                            # The add() method returns a tuple of (document_reference, document_id)
+                            # We need to use the first element (document_reference)
+                            logger.info(f"Lab results stored with ID: {lab_ref[1]}")
+                        else:
+                            logger.info(f"No analysis results to store. Analysis status: {result.get('analysis', {}).get('status')}")
+                        
+                        st.success(result.get('message', "Files processed successfully!"))
                         st.rerun()
                         
                         # Display results in a more organized way
                         with st.expander("View Processing Results"):
-                            for file_info in result.get('results', []):
-                                st.write(f"File: {file_info.get('filename')}")
-                                st.write(f"Status: {file_info.get('status')}")
-                                if file_info.get('status') == 'success':
-                                    st.write("Extracted Text:")
-                                    st.text_area("Extracted Content", file_info.get('extracted_text', ''), height=100, key=f"upload_text_{file_info.get('filename')}")
-                                else:
-                                    st.error(f"Error: {file_info.get('message', 'Unknown error')}")
-                                st.markdown("---")
+                            st.write(f"Total Files: {result.get('total_files', 0)}")
+                            
+                            if result.get('medical_files'):
+                                st.write("Medical Files Processed:")
+                                for filename in result['medical_files']:
+                                    st.write(f"- {filename}")
+                            
+                            if result.get('skipped_files'):
+                                st.write("Skipped Files (No Medical Data):")
+                                for filename in result['skipped_files']:
+                                    st.write(f"- {filename}")
+                            
+                            if result.get('analysis'):
+                                st.write("\nAnalysis Results:")
+                                analysis = result['analysis'].get('analysis', {})
+                                if analysis.get('test_results'):
+                                    st.write(f"Found {len(analysis['test_results'])} test results")
+                                if analysis.get('abnormal_values'):
+                                    st.write(f"Found {len(analysis['abnormal_values'])} abnormal values")
+                                if analysis.get('vital_signs'):
+                                    st.write(f"Found {len(analysis['vital_signs'])} vital signs")
+                            
+                            st.markdown("---")
                     else:
                         st.error(f"Upload failed: {response.text}")
                 except Exception as e:

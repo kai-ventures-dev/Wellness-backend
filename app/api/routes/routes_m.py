@@ -241,54 +241,67 @@ async def upload_files(
                 skipped_files.append(file.filename)
 
         # Analyze the combined text
+        analysis_result = None
         if combined_text:
+            logger.info("Medical data found, starting analysis")
             merged_text = "\n\n=== Next Document ===\n\n".join(combined_text)
+            logger.info("Calling lab_analyzer.analyze_text")
             analysis_result = lab_analyzer.analyze_text(merged_text)
+            logger.info(f"Analysis result received: {analysis_result}")
             
             # Store lab results in Firestore
             if analysis_result.get("status") == "success":
                 try:
+                    logger.info("Analysis successful, preparing to store lab results")
                     # Create a new lab result document
                     lab_result_data = {
                         'uploadDate': firestore.SERVER_TIMESTAMP,
+                        'sourceDocuments': medical_files,
                         'testResults': analysis_result.get("analysis", {}).get("test_results", []),
                         'abnormalValues': analysis_result.get("analysis", {}).get("abnormal_values", []),
                         'vitalSigns': analysis_result.get("analysis", {}).get("vital_signs", []),
                         'summary': analysis_result.get("analysis", {}).get("summary", []),
                         'status': 'processed',
                     }
+                    logger.info(f"Lab result data to store: {lab_result_data}")
                     
                     # Add to labResults collection
                     lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
+                    logger.info(f"Lab results stored with ID: {lab_ref.id}")
                     
                     # Update the analysis result with the document reference
                     analysis_result["lab_result_id"] = lab_ref.id
                 except Exception as e:
                     logger.error(f"Error storing lab results: {str(e)}")
                     analysis_result["lab_storage_error"] = str(e)
-            
-            response_data = {
-                "user_id": user_id,
-                "total_files": len(files),
-                "medical_files": medical_files,
-                "skipped_files": skipped_files,
-                "files": cloud_paths,
-                "analysis": analysis_result
-            }
+            else:
+                logger.warning(f"Analysis not successful. Status: {analysis_result.get('status')}")
+
+        # Initialize response data first
+        response_data = {
+            "user_id": user_id,
+            "total_files": len(files),
+            "medical_files": medical_files if combined_text else [],
+            "skipped_files": skipped_files,
+            "files": cloud_paths
+        }
+
+        # Add analysis result or message based on whether medical data was found
+        if combined_text:
+            response_data["analysis"] = analysis_result
         else:
-            response_data = {
-                "user_id": user_id,
-                "total_files": len(files),
-                "medical_files": [],
-                "skipped_files": skipped_files,
-                "files": cloud_paths,
-                "message": "No medical data found in the uploaded files"
+            response_data["message"] = "No medical data found in the uploaded files"
+            response_data["analysis"] = {
+                "status": "success",
+                "message": "No medical data found to analyze",
+                "analysis": {
+                    "test_results": [],
+                    "abnormal_values": [],
+                    "vital_signs": [],
+                    "summary": []
+                }
             }
 
-        # Clean up temp folder before returning
-        if temp_path:
-            cleanup_temp_folder(Path(temp_path))
-            
         return response_data
             
     except Exception as e:
@@ -468,38 +481,43 @@ routes_blueprint = Blueprint('routes', __name__)
 
 @routes_blueprint.route('/upload', methods=['POST'])
 async def upload_files():
+    # Initialize response data structure
+    response_data = {
+        "user_id": None,
+        "total_files": 0,
+        "medical_files": [],
+        "skipped_files": [],
+        "files": [],
+        "analysis": None,
+        "message": None
+    }
+
+    # Get authorization header
+    auth_header = request.headers.get('Authorization')
+    if not auth_header:
+        return jsonify({"error": "No authorization header"}), 401
+
     try:
-        # Get authorization header
-        authorization = request.headers.get('Authorization')
-        if not authorization or not authorization.startswith('Bearer '):
-            return jsonify({'error': 'No valid authorization header'}), 401
-
         # Verify Firebase token
-        token = authorization.split(' ')[1]
-        try:
-            decoded_token = auth.verify_id_token(token)
-        except Exception as e:
-            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
-
-        # Get user ID from token
+        token = auth_header.split(' ')[1]
+        decoded_token = auth.verify_id_token(token)
         user_id = decoded_token['uid']
+        response_data["user_id"] = user_id
 
         # Check if files were uploaded
         if 'files' not in request.files:
-            return jsonify({'error': 'No files uploaded'}), 400
+            return jsonify({"error": "No files uploaded"}), 400
 
         files = request.files.getlist('files')
-        if not files:
-            return jsonify({'error': 'No files selected'}), 400
+        response_data["total_files"] = len(files)
 
         combined_text = []
         cloud_paths = []
-        skipped_files = []
         medical_files = []
-        temp_path = None
+        skipped_files = []
 
         for file in files:
-            if file.filename == '':
+            if not file or not file.filename:
                 continue
 
             try:
@@ -510,7 +528,7 @@ async def upload_files():
 
                 # Process file with OCR
                 ocr_result = await process_file(temp_path)
-                
+
                 # Extract text
                 extracted_text = ""
                 if isinstance(ocr_result, dict):
@@ -545,16 +563,16 @@ async def upload_files():
                             'status': 'processed'
                         })
                         
-                        cloud_paths.append({
+                        file_info = {
                             "filename": file.filename,
                             "saved_as": unique_filename,
                             "storage_url": download_url,
                             "doc_id": doc_ref.id
-                        })
+                        }
+                        cloud_paths.append(file_info)
                         medical_files.append(file.filename)
                     else:
                         skipped_files.append(file.filename)
-
             except Exception as e:
                 logger.error(f"Error processing file {file.filename}: {str(e)}")
                 skipped_files.append(file.filename)
@@ -565,59 +583,67 @@ async def upload_files():
                 if temp_dir and os.path.exists(temp_dir):
                     os.rmdir(temp_dir)
 
-        # Analyze the combined text
-        analysis_result = None
+        # Update response data with results
+        response_data["medical_files"] = medical_files
+        response_data["skipped_files"] = skipped_files
+        response_data["files"] = cloud_paths
+
+        # Analyze the combined text if medical data was found
         if combined_text:
+            logger.info("Medical data found, starting analysis")
             merged_text = "\n\n=== Next Document ===\n\n".join(combined_text)
+            logger.info("Calling lab_analyzer.analyze_text")
             analysis_result = lab_analyzer.analyze_text(merged_text)
+            logger.info(f"Analysis result received: {analysis_result}")
             
-            # Store lab results in Firestore
+            # Store lab results in Firestore if analysis was successful
             if analysis_result.get("status") == "success":
                 try:
+                    logger.info("Analysis successful, preparing to store lab results")
                     # Create a new lab result document
                     lab_result_data = {
                         'uploadDate': firestore.SERVER_TIMESTAMP,
+                        'sourceDocuments': medical_files,
                         'testResults': analysis_result.get("analysis", {}).get("test_results", []),
                         'abnormalValues': analysis_result.get("analysis", {}).get("abnormal_values", []),
                         'vitalSigns': analysis_result.get("analysis", {}).get("vital_signs", []),
                         'summary': analysis_result.get("analysis", {}).get("summary", []),
                         'status': 'processed',
                     }
+                    logger.info(f"Lab result data to store: {lab_result_data}")
                     
                     # Add to labResults collection
                     lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
+                    logger.info(f"Lab results stored with ID: {lab_ref.id}")
                     
                     # Update the analysis result with the document reference
                     analysis_result["lab_result_id"] = lab_ref.id
                 except Exception as e:
                     logger.error(f"Error storing lab results: {str(e)}")
                     analysis_result["lab_storage_error"] = str(e)
-
-        # Prepare response data
-        if combined_text:
-            response_data = {
-                "user_id": user_id,
-                "total_files": len(files),
-                "medical_files": medical_files,
-                "skipped_files": skipped_files,
-                "files": cloud_paths,
-                "analysis": analysis_result
-            }
+            else:
+                logger.warning(f"Analysis not successful. Status: {analysis_result.get('status')}")
+            
+            response_data["analysis"] = analysis_result
+            response_data["message"] = "Files processed successfully with medical data analysis"
         else:
-            response_data = {
-                "user_id": user_id,
-                "total_files": len(files),
-                "medical_files": [],
-                "skipped_files": skipped_files,
-                "files": cloud_paths,
-                "message": "No medical data found in the uploaded files"
+            response_data["message"] = "No medical data found in the uploaded files"
+            response_data["analysis"] = {
+                "status": "success",
+                "message": "No medical data found to analyze",
+                "analysis": {
+                    "test_results": [],
+                    "abnormal_values": [],
+                    "vital_signs": [],
+                    "summary": []
+                }
             }
 
         return jsonify(response_data), 200
 
     except Exception as e:
-        logger.error(f"Error processing files: {str(e)}")
-        return jsonify({'error': f'Error processing files: {str(e)}'}), 500
+        logger.error(f"Error in upload_files: {str(e)}")
+        return jsonify({"error": str(e)}), 500
 
 @routes_blueprint.route('/files/<user_id>', methods=['GET'])
 def list_files(user_id):

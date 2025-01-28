@@ -9,6 +9,9 @@ from firebase_admin import firestore, auth
 import os
 import requests
 
+# API Configuration
+API_URL = "http://localhost:8080"  # Flask backend URL
+
 def get_improvement_recommendations(test_name, current_value, reference_range):
     """Get recommended actions for improving a test value"""
     recommendations = {
@@ -96,408 +99,323 @@ with st.sidebar:
 
 st.title("Metric Comparison")
 
-try:
-    # Get lab results from Firestore
-    lab_results = db.collection('users').document(st.session_state.user['localId']).collection('labResults').order_by('uploadDate', direction=firestore.Query.DESCENDING).stream()
-    
-    # Convert lab results to a dictionary
-    lab_results_dict = {lab.id: lab.to_dict() for lab in lab_results}
+# Initialize variables at the start
+test_data = []
+recommendations_found = False
 
-    # Visual Results Section
-    if lab_results_dict:
-        # Initialize test_data
-        test_data = []
-        for lab_data in lab_results_dict.values():
-            if lab_data.get('testResults'):
-                test_data.extend(lab_data['testResults'])
-
-        # Add tabs for different visualization types
-        viz_tab1, viz_tab2 = st.tabs(["Visual Results", "Table View"])
-        
-        with viz_tab1:
-            st.subheader("Visual Results")
-            if test_data:
-                # Add guide before visualization
-                with st.expander("How to read the results", expanded=True):
-                    st.markdown("""
-                    ### Understanding Your Test Results
-                    
-                    #### Visual Elements:
-                    - **Connected Line**: Shows the trend across your test values
-                    - **Markers**:
-                        - Green: Value is within normal range
-                        - Red: Value is outside normal range
-                    - **Light Green Areas**: Show the normal range for each test
-                    
-                    #### Reading the Results:
-                    - Each point represents a test value
-                    - The light green areas show the normal ranges
-                    - Points are connected to show the relationship between different tests
-                    - Hover over points to see detailed information
-                    
-                    > Always consult with your healthcare provider to interpret your test results properly.
-                    """)
-                
-                # Create a single figure for all test results
-                fig = go.Figure()
-                
-                # Sort tests by name for consistent display
-                sorted_tests = sorted(test_data, key=lambda x: x.get('name', ''))
-                
-                # Process test data
-                x_values = []
-                y_values = []
-                colors = []
-                hover_texts = []
-                
-                for test in sorted_tests:
-                    try:
-                        value = float(test.get('value', '0').split()[0])
-                        range_str = test.get('range', '')
-                        range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
-                        
-                        if range_match:
-                            min_val = float(range_match.group(1))
-                            max_val = float(range_match.group(2))
-                            
-                            # Determine status and color
-                            if value < min_val:
-                                status = "TOO LOW"
-                                color = 'red'
-                            elif value > max_val:
-                                status = "TOO HIGH"
-                                color = 'red'
-                            else:
-                                status = "NORMAL"
-                                color = 'green'
-                            
-                            x_values.append(test.get('name', ''))
-                            y_values.append(value)
-                            colors.append(color)
-                            hover_texts.append(
-                                f"Value: {value} {test.get('units', '')}<br>"
-                                f"Status: {status}<br>"
-                                f"Normal Range: {min_val}-{max_val}"
-                            )
-                            
-                            # Add reference range as shaded area
-                            fig.add_shape(
-                                type="rect",
-                                x0=len(y_values)-1-0.4,
-                                x1=len(y_values)-1+0.4,
-                                y0=min_val,
-                                y1=max_val,
-                                fillcolor="rgba(0, 255, 0, 0.1)",
-                                line=dict(width=0),
-                                layer="below"
-                            )
-                            
-                    except (ValueError, AttributeError) as e:
-                        continue
-                
-                if y_values:
-                    # Add the line connecting points
-                    fig.add_trace(go.Scatter(
-                        x=list(range(len(x_values))),
-                        y=y_values,
-                        mode='lines+markers',
-                        line=dict(color='gray', width=2),
-                        marker=dict(
-                            size=10,
-                            color=colors,
-                            symbol='circle',
-                            line=dict(color='white', width=1)
-                        ),
-                        text=hover_texts,
-                        hoverinfo='text'
-                    ))
-                    
-                    # Update layout
-                    fig.update_layout(
-                        height=400,
-                        margin=dict(l=50, r=50, t=30, b=100),
-                        showlegend=False,
-                        xaxis=dict(
-                            ticktext=x_values,
-                            tickvals=list(range(len(x_values))),
-                            tickangle=45,
-                            title="",
-                            gridcolor='rgba(128, 128, 128, 0.2)',
-                            showgrid=True,
-                        ),
-                        yaxis=dict(
-                            title="Value",
-                            gridcolor='rgba(128, 128, 128, 0.2)',
-                            showgrid=True,
-                            zeroline=False
-                        ),
-                        plot_bgcolor='white',
-                        paper_bgcolor='white'
-                    )
-                    
-                    # Display the figure
-                    st.plotly_chart(fig, use_container_width=True)
-            else:
-                st.info("No numeric test results available for visualization.")
-                
-        with viz_tab2:
-            st.subheader("Detailed Comparison View")
-            if test_data:
-                # Create a detailed table view
-                detailed_data = []
-                for test in test_data:
-                    detailed_data.append({
-                        "Test Name": test.get('name', ''),
-                        "Value": f"{test.get('value', '')} {test.get('units', '')}",
-                        "Reference Range": test.get('range', ''),
-                        "Status": test.get('status', '')
-                    })
-                
-                if detailed_data:
-                    df = pd.DataFrame(detailed_data)
-                    # Add styling to highlight abnormal results
-                    def highlight_abnormal(row):
-                        if row['Status'].lower() == 'abnormal':
-                            return ['background-color: #ffcdd2']*len(row)
-                        return ['background-color: #c8e6c9']*len(row)
-                    
-                    styled_df = df.style.apply(highlight_abnormal, axis=1)
-                    st.dataframe(styled_df, use_container_width=True)
-            else:
-                st.info("No test results available for comparison.")
-
-        # Lab Results Summary
-        st.subheader("Lab Results Summary")
-        try:
-            # Create a summary table
-            summary_data = []
-            for lab_id, lab_data in lab_results_dict.items():
-                # Check if lab_data is a dictionary and has the required fields
-                if isinstance(lab_data, dict):
-                    # Handle upload date
-                    upload_date = lab_data.get('uploadDate')
-                    if upload_date:
-                        if isinstance(upload_date, datetime):
-                            formatted_date = upload_date.strftime('%Y-%m-%d %H:%M:%S')
-                        elif isinstance(upload_date, str):
-                            try:
-                                formatted_date = datetime.fromisoformat(upload_date).strftime('%Y-%m-%d %H:%M:%S')
-                            except ValueError:
-                                formatted_date = upload_date
-                        else:
-                            formatted_date = str(upload_date)
-                    else:
-                        formatted_date = "N/A"
-                    
-                    # Count total tests
-                    test_results = lab_data.get('testResults', [])
-                    if isinstance(test_results, list):
-                        num_tests = len(test_results)
-                    else:
-                        num_tests = 0
-                    
-                    summary_data.append({
-                        "Date": formatted_date,
-                        "Tests Performed": num_tests
-                    })
-            
-            if summary_data:
-                df = pd.DataFrame(summary_data)
-                # Sort by date in descending order
-                df['Date'] = pd.to_datetime(df['Date'], errors='coerce')
-                df = df.sort_values('Date', ascending=False)
-                df['Date'] = df['Date'].dt.strftime('%Y-%m-%d %H:%M:%S')
-                st.dataframe(df, use_container_width=True)
-            else:
-                st.info("No lab results available yet.")
-        except Exception as e:
-            logger.error(f"Error in lab results summary: {str(e)}")
-            st.warning("Unable to display lab results summary at this time.")
+# Get the current user's ID token and user ID
+if 'authentication_status' in st.session_state and st.session_state.authentication_status:
+    # Get token from the correct session state variable
+    if 'id_token' in st.session_state:
+        id_token = st.session_state.id_token
     else:
-        st.info("No lab results available. Please upload medical documents to view analytics.")
-
-    # Update the Impact Analysis Section
-    st.subheader("Health Impact Analysis (AI-Powered)")
-
-    try:
-        # Get the current user's ID token
-        id_token = st.session_state.user['idToken']
-        user_id = st.session_state.user['localId']
+        st.error("Session expired. Please log in again.")
+        st.stop()
         
-        # Call the impact analysis endpoint
-        response = requests.get(
-            f"http://localhost:8080/api/health/impact-analysis/{user_id}",
-            headers={'Authorization': f'Bearer {id_token}'}
-        )
-        
-        if response.status_code == 200:
-            analysis_data = response.json()
-            
-            if analysis_data.get("status") == "no_actions":
-                st.info(analysis_data.get("message", "No health actions recorded yet."))
-                
-                # Display getting started recommendations
-                st.markdown("### Getting Started")
-                for rec in analysis_data.get("recommendations", []):
-                    with st.expander(f"🎯 {rec.get('category', 'General')}"):
-                        st.markdown(f"""
-                        #### How to Begin
-                        {rec.get('description', '')}
-                        
-                        #### Next Steps
-                        {rec.get('benefits', '')}
-                        
-                        #### Timeline
-                        {rec.get('timeline', '')}
-                        """)
-            
-            elif analysis_data.get("status") == "no_results":
-                st.info(analysis_data.get("message", "No lab results found for analysis."))
-            
-            elif analysis_data.get("status") == "analysis_error":
-                st.warning(analysis_data.get("message", "Analysis is currently unavailable."))
-                if st.checkbox("Show error details"):
-                    st.error(f"Error: {analysis_data.get('error', 'Unknown error')}")
-            
-            else:
-                # Create tabs for different views
-                analysis_tabs = st.tabs(["Summary", "Test Analysis", "Recommendations"])
-                
-                with analysis_tabs[0]:
-                    st.markdown("""
-                    ### AI Analysis Summary
-                    Our AI has analyzed your lab results and health actions to provide personalized insights.
-                    Below are key findings and recommendations for improving your health metrics.
-                    """)
-                    
-                    # Display correlations if available
-                    correlations = analysis_data.get("correlations", {})
-                    if correlations and isinstance(correlations, dict):
-                        st.markdown("#### Key Findings")
-                        for action_type, details in correlations.items():
-                            if isinstance(details, dict):
-                                frequency = details.get('frequency', 0)
-                                correlation_text = details.get('correlation', 'No correlation data available')
-                                
-                                st.markdown(f"""
-                                - **{action_type}** (Frequency: {frequency}/week)
-                                  {correlation_text}
-                                """)
-                    elif isinstance(correlations, list):
-                        # Handle the old format for backward compatibility
-                        st.markdown("#### Key Findings")
-                        for correlation in correlations:
-                            if isinstance(correlation, dict):
-                                action = correlation.get('action_type', 'Unknown Action')
-                                strength = correlation.get('strength', 'unknown')
-                                direction = correlation.get('direction', 'unknown')
-                                test = correlation.get('test_name', 'Unknown Test')
-                                
-                                st.markdown(f"""
-                                - **{action}** shows a {strength.lower()} 
-                                {direction.lower()} impact on {test}
-                                """)
-                
-                with analysis_tabs[1]:
-                    st.markdown("### Detailed Test Analysis")
-                    
-                    # Display test analysis
-                    test_analysis = analysis_data.get("test_analysis", {})
-                    if isinstance(test_analysis, dict):
-                        for test_name, analysis in test_analysis.items():
-                            if isinstance(analysis, dict):
-                                with st.expander(f"📊 {test_name}"):
-                                    # Get the analysis text
-                                    analysis_text = analysis.get('analysis', 'No analysis available')
-                                    status = analysis.get('status', 'No status available')
-                                    recommendations = analysis.get('recommendations', 'No recommendations available')
-                                    
-                                    # Display the analysis in a structured format
-                                    st.markdown(f"""
-                                    #### Current Status
-                                    {status}
-                                    
-                                    #### Analysis
-                                    {analysis_text}
-                                    
-                                    #### Recommendations
-                                    {recommendations}
-                                    """)
-                                    
-                                    # If there are specific metrics, display them
-                                    metrics = analysis.get('metrics', {})
-                                    if isinstance(metrics, dict) and metrics:
-                                        cols = st.columns(len(metrics))
-                                        for i, (metric_name, value) in enumerate(metrics.items()):
-                                            with cols[i]:
-                                                st.metric(
-                                                    label=metric_name.replace('_', ' ').title(),
-                                                    value=value
-                                                )
-                
-                with analysis_tabs[2]:
-                    st.markdown("### Personalized Recommendations")
-                    
-                    # Display recommendations
-                    recommendations = analysis_data.get("recommendations", [])
-                    if isinstance(recommendations, list):
-                        for rec in recommendations:
-                            if isinstance(rec, dict):
-                                category = rec.get('category', 'General')
-                                with st.expander(f"🎯 {category} Recommendations"):
-                                    st.markdown(f"""
-                                    #### Actions to Take
-                                    {rec.get('description', 'No description available')}
-                                    
-                                    #### Expected Benefits
-                                    {rec.get('benefits', 'No benefits data available')}
-                                    
-                                    #### Timeline
-                                    {rec.get('timeline', 'No timeline available')}
-                                    """)
-                    
-                    # Display improvement timeline
-                    timeline = analysis_data.get("timeline", {})
-                    if isinstance(timeline, dict) and timeline.get("milestones"):
-                        st.markdown("### Expected Timeline for Improvements")
-                        milestones = timeline.get("milestones", [])
-                        
-                        if isinstance(milestones, list) and milestones:
-                            dates = []
-                            descriptions = []
-                            
-                            for milestone in milestones:
-                                if isinstance(milestone, dict):
-                                    dates.append(milestone.get("date", "No date"))
-                                    descriptions.append(milestone.get("description", "No description"))
-                            
-                            if dates and descriptions:
-                                df = pd.DataFrame({
-                                    "Date": dates,
-                                    "Milestone": descriptions
-                                })
-                                
-                                st.dataframe(
-                                    df,
-                                    column_config={
-                                        "Date": "Expected Date",
-                                        "Milestone": "Expected Improvement"
-                                    },
-                                    use_container_width=True
-                                )
-        else:
-            st.error("Failed to fetch AI analysis. Please try again later.")
-            
-    except Exception as e:
-        logger.error(f"Error in impact analysis section: {str(e)}")
-        st.error(f"Error analyzing health data: {str(e)}")
-
-    # Improvement Recommendations Section
-    st.subheader("Test Improvement Recommendations")
+    user_id = st.session_state.user_id
     
-    if test_data:
-        recommendations_found = False
-        for test in test_data:
+    try:
+        # Fetch lab results from Firestore
+        logger.info(f"Fetching lab results for user: {user_id}")
+        lab_results_ref = db.collection('users').document(user_id).collection('labResults').stream()
+        lab_results = []
+        test_data = []
+        
+        for doc in lab_results_ref:
+            lab_data = doc.to_dict()
+            logger.info(f"Processing lab result document: {doc.id}")
+            if lab_data:
+                logger.info(f"Lab data fields: {list(lab_data.keys())}")
+                # Check if testResults exists in the document
+                if 'testResults' in lab_data and lab_data['testResults']:
+                    logger.info(f"Found {len(lab_data['testResults'])} test results")
+                    test_data.extend(lab_data['testResults'])
+                # Also check for extracted text that might contain test results
+                elif 'extractedText' in lab_data:
+                    logger.info(f"Found extracted text in document")
+                    lab_results.append(lab_data)
+        
+        logger.info(f"Found {len(test_data)} test results and {len(lab_results)} lab documents")
+        
+        if not test_data and not lab_results:
+            st.info("No lab results available. Please upload medical documents to view analytics.")
+        else:
+            # Visual Results Section
+            st.subheader("Visual Results")
+            
+            try:
+                if test_data:
+                    # Create tabs for different views
+                    graph_tab, table_tab = st.tabs(["📈 Graph View", "📊 Table View"])
+                    
+                    with table_tab:
+                        # Create DataFrame for table view
+                        table_data = []
+                        for test in test_data:
+                            try:
+                                value = float(test.get('value', '0').split()[0])
+                                range_str = test.get('range', '')
+                                range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
+                                
+                                if range_match:
+                                    min_val = float(range_match.group(1))
+                                    max_val = float(range_match.group(2))
+                                    
+                                    # Determine status
+                                    if value < min_val:
+                                        status = "LOW"
+                                    elif value > max_val:
+                                        status = "HIGH"
+                                    else:
+                                        status = "NORMAL"
+                                    
+                                    table_data.append({
+                                        'Test Name': test.get('name', ''),
+                                        'Value': f"{value} {test.get('units', '')}",
+                                        'Normal Range': f"{min_val}-{max_val} {test.get('units', '')}",
+                                        'Status': status
+                                    })
+                            except (ValueError, AttributeError) as e:
+                                continue
+                        
+                        if table_data:
+                            df = pd.DataFrame(table_data)
+                            
+                            # Style the DataFrame
+                            def highlight_status(val):
+                                if val == 'HIGH' or val == 'LOW':
+                                    return 'color: red'
+                                elif val == 'NORMAL':
+                                    return 'color: green'
+                                return ''
+                            
+                            styled_df = df.style.applymap(
+                                highlight_status,
+                                subset=['Status']
+                            )
+                            
+                            st.dataframe(styled_df, use_container_width=True)
+                        else:
+                            st.info("No test results available for table view.")
+                    
+                    with graph_tab:
+                        # Add guide for graph view
+                        with st.expander("📖 How to read the graph"):
+                            st.markdown("""
+                            This visualization shows your test results:
+                            - The green bar represents the normal range for each test
+                            - The marker shows your actual test value
+                            - Red markers indicate values outside the normal range
+                            - Hover over points to see exact values and ranges
+                            """)
+                        
+                        # Process test data for visualization
+                        numeric_tests = []
+                        for test in test_data:
+                            try:
+                                value_str = str(test.get('value', '')).split()[0]
+                                if value_str.replace('.', '').replace('-', '').isdigit():
+                                    numeric_tests.append(test)
+                            except (ValueError, AttributeError) as e:
+                                logger.error(f"Error processing test value: {str(e)}")
+                                continue
+                        
+                        if numeric_tests:
+                            # Create a single figure for all test results
+                            fig = go.Figure()
+                            
+                            # Sort tests by name for consistent display
+                            sorted_tests = sorted(numeric_tests, key=lambda x: x.get('name', ''))
+                            
+                            # Process test data
+                            x_values = []
+                            y_values = []
+                            colors = []
+                            hover_texts = []
+                            
+                            for test in sorted_tests:
+                                try:
+                                    value = float(test.get('value', '0').split()[0])
+                                    range_str = test.get('range', '')
+                                    range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
+                                    
+                                    if range_match:
+                                        min_val = float(range_match.group(1))
+                                        max_val = float(range_match.group(2))
+                                        
+                                        # Determine status and color
+                                        if value < min_val:
+                                            status = "TOO LOW"
+                                            color = 'red'
+                                        elif value > max_val:
+                                            status = "TOO HIGH"
+                                            color = 'red'
+                                        else:
+                                            status = "NORMAL"
+                                            color = 'green'
+                                        
+                                        x_values.append(test.get('name', ''))
+                                        y_values.append(value)
+                                        colors.append(color)
+                                        hover_texts.append(
+                                            f"Value: {value} {test.get('units', '')}<br>"
+                                            f"Status: {status}<br>"
+                                            f"Normal Range: {min_val}-{max_val}"
+                                        )
+                                        
+                                        # Add reference range as shaded area
+                                        fig.add_shape(
+                                            type="rect",
+                                            x0=len(y_values)-1-0.4,
+                                            x1=len(y_values)-1+0.4,
+                                            y0=min_val,
+                                            y1=max_val,
+                                            fillcolor="rgba(0, 255, 0, 0.1)",
+                                            line=dict(width=0),
+                                            layer="below"
+                                        )
+                                except (ValueError, AttributeError) as e:
+                                    continue
+                            
+                            if y_values:
+                                # Add the line connecting points
+                                fig.add_trace(go.Scatter(
+                                    x=list(range(len(x_values))),
+                                    y=y_values,
+                                    mode='lines+markers',
+                                    line=dict(color='gray', width=2),
+                                    marker=dict(
+                                        size=10,
+                                        color=colors,
+                                        symbol='circle',
+                                        line=dict(color='white', width=1)
+                                    ),
+                                    text=hover_texts,
+                                    hoverinfo='text'
+                                ))
+                                
+                                # Update layout
+                                fig.update_layout(
+                                    height=400,
+                                    margin=dict(l=50, r=50, t=30, b=100),
+                                    showlegend=False,
+                                    xaxis=dict(
+                                        ticktext=x_values,
+                                        tickvals=list(range(len(x_values))),
+                                        tickangle=45,
+                                        title="",
+                                        gridcolor='rgba(128, 128, 128, 0.2)',
+                                        showgrid=True,
+                                    ),
+                                    yaxis=dict(
+                                        title="Value",
+                                        gridcolor='rgba(128, 128, 128, 0.2)',
+                                        showgrid=True,
+                                        zeroline=False
+                                    ),
+                                    plot_bgcolor='white',
+                                    paper_bgcolor='white'
+                                )
+                                
+                                # Display the figure
+                                st.plotly_chart(fig, use_container_width=True)
+                            else:
+                                st.info("No numeric test results available for visualization.")
+                        else:
+                            st.info("No numeric test results found for visualization.")
+                else:
+                    st.info("No test results available. Please upload medical documents to view analytics.")
+            except Exception as e:
+                logger.error(f"Error creating visualization: {str(e)}")
+                st.error("Error creating visualization. Please try again later.")
+            
+            # Health Impact Analysis Section
+            st.subheader("Health Impact Analysis (AI-Powered)")
+            try:
+                # Call the impact analysis endpoint
+                response = requests.get(
+                    f"{API_URL}/api/health/impact-analysis/{user_id}",
+                    headers={"Authorization": f"Bearer {id_token}"}
+                )
+                
+                if response.status_code == 200:
+                    analysis_data = response.json()
+                    if analysis_data and analysis_data.get('status') == 'success':
+                        # Create tabs for different analysis views
+                        summary_tab, details_tab, trends_tab = st.tabs(["📊 Summary", "📋 Detailed Analysis", "📈 Trends"])
+                        
+                        with summary_tab:
+                            st.markdown("### Overall Health Summary")
+                            st.write(analysis_data.get('summary', 'Analysis based on your latest lab results.'))
+                            
+                            # Count abnormal values
+                            high_count = sum(1 for test in analysis_data.get('test_analysis', {}).values() 
+                                          if test.get('status') == 'HIGH')
+                            low_count = sum(1 for test in analysis_data.get('test_analysis', {}).values() 
+                                         if test.get('status') == 'LOW')
+                            normal_count = sum(1 for test in analysis_data.get('test_analysis', {}).values() 
+                                            if test.get('status') == 'NORMAL')
+                            
+                            # Display metrics
+                            col1, col2, col3 = st.columns(3)
+                            with col1:
+                                st.metric("High Values", high_count, delta=None, 
+                                        delta_color="inverse")
+                            with col2:
+                                st.metric("Low Values", low_count, delta=None, 
+                                        delta_color="inverse")
+                            with col3:
+                                st.metric("Normal Values", normal_count, delta=None, 
+                                        delta_color="normal")
+                        
+                        with details_tab:
+                            st.markdown("### Detailed Test Analysis")
+                            for test_name, analysis in analysis_data.get('test_analysis', {}).items():
+                                with st.expander(f"📊 {test_name}"):
+                                    status_color = {
+                                        'HIGH': '🔴 High',
+                                        'LOW': '🔴 Low',
+                                        'NORMAL': '🟢 Normal'
+                                    }.get(analysis.get('status'), '⚪ Unknown')
+                                    
+                                    st.markdown(f"**Status:** {status_color}")
+                                    st.markdown(f"**Analysis:** {analysis.get('analysis', 'No analysis available')}")
+                                    
+                                    if analysis.get('recommendations'):
+                                        st.markdown("**Recommendations:**")
+                                        for rec in analysis['recommendations']:
+                                            st.markdown(f"- {rec}")
+                        
+                        with trends_tab:
+                            st.markdown("### Health Trends")
+                            st.info("Trend analysis will be available once you have multiple test results over time.")
+                            st.markdown("""
+                            To track your health trends:
+                            1. Upload new lab results regularly
+                            2. Follow the recommended actions
+                            3. Monitor changes in your test values
+                            """)
+                    else:
+                        st.warning("No analysis data available. Please upload more medical documents for a comprehensive analysis.")
+                else:
+                    st.error("Failed to fetch AI analysis. Please try again later.")
+            except Exception as e:
+                logger.error(f"Error fetching impact analysis: {str(e)}")
+                st.error("Error fetching impact analysis. Please try again later.")
+                
+    except Exception as e:
+        logger.error(f"Error loading analytics: {str(e)}")
+        st.error(f"Error loading analytics: {str(e)}")
+else:
+    st.warning("Please log in to view analytics.")
+
+# Improvement Recommendations Section
+st.subheader("Test Improvement Recommendations")
+
+if test_data:
+    recommendations_found = False
+    for test in test_data:
+        try:
             recommendations = get_improvement_recommendations(
                 test.get('name', ''),
                 test.get('value', ''),
@@ -519,36 +437,36 @@ try:
                     ### Recommended Actions
                     """)
                     
-                    # Create a DataFrame for actions
-                    actions_df = pd.DataFrame(recommendations['actions'])
-                    
-                    # Style the DataFrame
-                    def highlight_category(val):
-                        colors = {
-                            'Physical Activity': 'background-color: #e3f2fd',
-                            'Dietary Behaviors': 'background-color: #f1f8e9',
-                            'Lifestyle Factors': 'background-color: #fff3e0'
-                        }
-                        return colors.get(val, '')
-                    
-                    styled_df = actions_df.style.map(
-                        highlight_category, 
-                        subset=['category']
-                    )
-                    
-                    st.dataframe(styled_df, use_container_width=True)
-                    
-                    st.markdown("""
-                    ### Tracking Progress
-                    To see the impact of these actions:
-                    1. Track your recommended actions in the Health Tracking page
-                    2. Get new lab tests after the suggested timeline
-                    3. Return here to see your progress
-                    """)
-        
-        if not recommendations_found:
-            st.info("All your test results are within normal ranges. Keep up the good work!")
+                    if 'actions' in recommendations:
+                        # Create a DataFrame for actions
+                        actions_df = pd.DataFrame(recommendations['actions'])
+                        
+                        # Style the DataFrame
+                        def highlight_category(val):
+                            colors = {
+                                'Physical Activity': 'background-color: #e3f2fd',
+                                'Dietary Behaviors': 'background-color: #f1f8e9',
+                                'Lifestyle Factors': 'background-color: #fff3e0'
+                            }
+                            return colors.get(val, '')
+                        
+                        styled_df = actions_df.style.map(
+                            highlight_category, 
+                            subset=['category']
+                        )
+                        
+                        st.dataframe(styled_df, use_container_width=True)
+                        
+                        st.markdown("""
+                        ### Tracking Progress
+                        To see the impact of these actions:
+                        1. Track your recommended actions in the Health Tracking page
+                        2. Get new lab tests after the suggested timeline
+                        3. Return here to see your progress
+                        """)
+        except Exception as e:
+            logger.error(f"Error getting recommendations for test {test.get('name')}: {str(e)}")
+            continue
 
-except Exception as e:
-    st.error(f"Error loading analytics: {str(e)}")
-    logger.error(f"Error loading analytics: {str(e)}") 
+    if not recommendations_found:
+        st.info("All your test results are within normal ranges. Keep up the good work!")

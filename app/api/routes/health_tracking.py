@@ -3,6 +3,7 @@ from firebase_admin import auth, firestore
 import logging
 from datetime import datetime, timedelta
 from ..services.gpt_analysis import analyze_health_data
+import re
 
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
@@ -121,21 +122,44 @@ async def get_impact_analysis(user_id):
             print("Getting lab results...")
             # Get lab results
             lab_results = []
+            test_analysis = {}
             lab_docs = db.collection('users').document(user_id).collection('labResults').stream()
             for doc in lab_docs:
                 lab_data = doc.to_dict()
                 if lab_data.get('testResults'):
+                    for test in lab_data['testResults']:
+                        test_name = test.get('name', '')
+                        value = test.get('value', '')
+                        range_str = test.get('range', '')
+                        
+                        # Analyze each test
+                        try:
+                            range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
+                            if range_match and value:
+                                min_val = float(range_match.group(1))
+                                max_val = float(range_match.group(2))
+                                current = float(value.split()[0])
+                                
+                                if current > max_val:
+                                    status = 'HIGH'
+                                    analysis = f"Value is {current - max_val} units above normal range"
+                                elif current < min_val:
+                                    status = 'LOW'
+                                    analysis = f"Value is {min_val - current} units below normal range"
+                                else:
+                                    status = 'NORMAL'
+                                    analysis = "Value is within normal range"
+                                
+                                test_analysis[test_name] = {
+                                    'status': status,
+                                    'analysis': analysis,
+                                    'recommendations': get_test_recommendations(test_name, status)
+                                }
+                        except (ValueError, AttributeError):
+                            continue
+                    
                     lab_results.extend(lab_data['testResults'])
             print("Found lab results:", len(lab_results))
-
-            print("Getting health actions...")
-            # Get health actions
-            actions = []
-            action_docs = db.collection('users').document(user_id).collection('health_actions').stream()
-            for doc in action_docs:
-                action_data = doc.to_dict()
-                actions.append(action_data)
-            print("Found actions:", len(actions))
 
             if not lab_results:
                 print("No lab results found")
@@ -144,26 +168,12 @@ async def get_impact_analysis(user_id):
                     'message': 'No lab results found for analysis.'
                 })
 
-            if not actions:
-                print("No actions found")
-                return jsonify({
-                    'status': 'no_actions',
-                    'message': 'No health actions recorded yet.',
-                    'recommendations': [
-                        {
-                            'category': 'Getting Started',
-                            'description': 'Start tracking your daily health activities.',
-                            'benefits': 'Regular tracking helps identify patterns and improvements.',
-                            'timeline': 'Begin with one activity type and expand over time.'
-                        }
-                    ]
-                })
-
-            print("Starting analysis...")
-            # Perform analysis
-            analysis_result = await analyze_health_data(lab_results, actions)
-            print("Analysis complete:", analysis_result)
-            return jsonify(analysis_result)
+            # Return analysis results
+            return jsonify({
+                'status': 'success',
+                'test_analysis': test_analysis,
+                'summary': 'Analysis based on your latest lab results.'
+            })
 
         except Exception as e:
             print("Error in impact analysis:", str(e))
@@ -177,4 +187,47 @@ async def get_impact_analysis(user_id):
     except Exception as e:
         print("Outer exception:", str(e))
         logger.error(f"Impact analysis error: {str(e)}")
-        return jsonify({'error': str(e)}), 500 
+        return jsonify({'error': str(e)}), 500
+
+def get_test_recommendations(test_name, status):
+    """Get recommendations based on test name and status"""
+    recommendations = {
+        'Glucose': {
+            'HIGH': [
+                'Consider post-meal walks to help lower blood sugar',
+                'Focus on low glycemic index foods',
+                'Monitor portion sizes of carbohydrate-rich foods'
+            ],
+            'LOW': [
+                'Keep quick-acting carbohydrates handy',
+                'Consider eating smaller, more frequent meals',
+                'Monitor and track your symptoms'
+            ]
+        },
+        'Cholesterol': {
+            'HIGH': [
+                'Increase physical activity',
+                'Reduce saturated fat intake',
+                'Add more fiber to your diet'
+            ],
+            'LOW': [
+                'Include healthy fats in your diet',
+                'Consult with your healthcare provider',
+                'Consider dietary supplements if recommended'
+            ]
+        }
+    }
+    
+    # Get recommendations for the test if available
+    test_key = next((key for key in recommendations.keys() 
+                    if key.lower() in test_name.lower()), None)
+    
+    if test_key and status in recommendations[test_key]:
+        return recommendations[test_key][status]
+    
+    # Default recommendations if specific ones aren't available
+    return [
+        'Monitor your values regularly',
+        'Maintain a healthy lifestyle',
+        'Consult with your healthcare provider for personalized advice'
+    ] 
