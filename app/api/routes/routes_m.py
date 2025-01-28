@@ -185,15 +185,8 @@ async def upload_files(
 
                     # Extract text from OCR result
                     extracted_text = ""
-                    if "error" not in ocr_result:
-                        if "text" in ocr_result:
-                            extracted_text = ocr_result["text"]
-                        elif "content" in ocr_result:
-                            text_parts = []
-                            for item in ocr_result["content"]:
-                                if isinstance(item, dict) and "content" in item:
-                                    text_parts.append(item["content"])
-                            extracted_text = "\n\n".join(text_parts)
+                    if isinstance(ocr_result, dict) and "text" in ocr_result:
+                        extracted_text = ocr_result["text"]
 
                     if extracted_text:
                         # Check if the file contains medical data
@@ -531,15 +524,8 @@ async def upload_files():
 
                 # Extract text
                 extracted_text = ""
-                if isinstance(ocr_result, dict):
-                    if "text" in ocr_result:
-                        extracted_text = ocr_result["text"]
-                    elif "content" in ocr_result:
-                        text_parts = []
-                        for item in ocr_result["content"]:
-                            if isinstance(item, dict) and "content" in item:
-                                text_parts.append(item["content"])
-                        extracted_text = "\n\n".join(text_parts)
+                if isinstance(ocr_result, dict) and "text" in ocr_result:
+                    extracted_text = ocr_result["text"]
 
                 if extracted_text:
                     # Check if file contains medical data

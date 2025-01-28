@@ -4,19 +4,31 @@ from PIL import Image
 from typing import Dict
 import logging
 from openai import OpenAI
+import pytesseract
+import os
 
 logger = logging.getLogger(__name__)
 
 # Initialize OpenAI client
 client = OpenAI()
 
-def extract_text_from_image(image) -> dict:
-    """Extract text or analyze image using GPT Vision"""
+async def extract_text_from_image(image: Image.Image) -> str:
+    """Extract text from image using OCR"""
     try:
-        return analyze_image_with_gpt(image)
+        # Convert image to RGB if necessary
+        if image.mode not in ('L', 'RGB'):
+            image = image.convert('RGB')
+        
+        # Use pytesseract to extract text
+        text = pytesseract.image_to_string(image)
+        
+        if text.strip():
+            return text.strip()
+        return ""
+        
     except Exception as e:
         logger.error(f"Error processing image: {str(e)}")
-        return {"error": f"Failed to process image: {str(e)}"}
+        return ""
 
 def analyze_image_with_gpt(image: Image.Image) -> Dict[str, str]:
     """
