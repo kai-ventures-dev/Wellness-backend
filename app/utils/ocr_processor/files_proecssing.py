@@ -51,6 +51,12 @@ async def process_image(file_path: str) -> dict:
     try:
         # Open image using PIL
         with Image.open(file_path) as image:
+            # Convert RGBA to RGB if needed
+            if image.mode == 'RGBA':
+                rgb_image = Image.new('RGB', image.size, (255, 255, 255))
+                rgb_image.paste(image, mask=image.split()[3])
+                image = rgb_image
+            
             # Use GPT-4 to analyze the image
             result = analyze_image_with_gpt(image)
             if "error" not in result:
