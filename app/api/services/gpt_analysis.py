@@ -55,7 +55,7 @@ async def analyze_health_data(
         
         # Make the API call using the async client
         response = await client.chat.completions.create(
-            model="gpt-4",
+            model="gpt-4o-mini",
             messages=[
                 {"role": "system", "content": """You are a health analytics expert. Analyze the provided health data 
                 and provide detailed insights about test results, action impacts, and recommendations. Focus on 

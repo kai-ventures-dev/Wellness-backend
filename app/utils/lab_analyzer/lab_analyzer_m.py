@@ -24,7 +24,7 @@ class LabAnalyzer:
     def __init__(self):
         # Initialize the ChatGPT model
         self.chat_model = ChatOpenAI(
-            model_name="gpt-4",
+            model_name="gpt-4o-mini",
             temperature=0
         )
 
