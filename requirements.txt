@@ -16,7 +16,6 @@ openai>=1.6.1
 flask[async]
 flask
 flask-cors
-faiss-cpu
 requests
 filetype==1.2.0
 streamlit==1.41.1
