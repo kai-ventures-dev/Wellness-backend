@@ -2,9 +2,12 @@ from flask import Flask, send_from_directory
 from flask_cors import CORS
 from app.api.routes.routes_m import routes_blueprint
 from app.api.routes.health_tracking import health_blueprint
+from app.api.routes.questions_generator import questions_blueprint
+from flasgger import Swagger
 
 # Create Flask app
 app = Flask(__name__)
+swagger = Swagger(app)
 
 # Configure CORS
 CORS(app, resources={r"/*": {"origins": "*"}})
@@ -15,6 +18,7 @@ app.static_folder = 'app/static'
 # Register blueprints
 app.register_blueprint(routes_blueprint, url_prefix='/api')
 app.register_blueprint(health_blueprint, url_prefix='/api/health')
+app.register_blueprint(questions_blueprint, url_prefix='/api/questions')
 
 # Serve index.html at root
 @app.route('/')
