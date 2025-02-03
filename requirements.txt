@@ -5,6 +5,7 @@ python-multipart==0.0.6
 pytesseract==0.3.10
 PyMuPDF==1.23.8
 Pillow
+flasgger==0.9.6
 firebase-admin==6.2.0
 Pyrebase4
 python-dotenv==1.0.0
