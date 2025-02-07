@@ -11,7 +11,6 @@ import os
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-
 # Initialize Firebase Admin SDK with Application Default Credentials
 if not firebase_admin._apps:
     firebase_admin.initialize_app(options={
@@ -37,6 +36,7 @@ firebaseConfig = {
 firebase = pyrebase.initialize_app(firebaseConfig)
 auth_instance = firebase.auth()
 
+
 # Initialize session state
 if 'user' not in st.session_state:
     st.session_state.user = None
@@ -46,6 +46,31 @@ if 'user_info' not in st.session_state:
     st.session_state.user_info = None
 
 st.set_page_config(page_title="Wellness App", page_icon="🏥", layout="wide")
+
+# Add custom CSS to move the logo above the navigation
+st.markdown("""
+    <style>
+        [data-testid="stSidebarNav"] {
+            background-image: url("https://i.postimg.cc/VkMyDfMN/WELLNES-LOGO.png");
+            background-repeat: no-repeat;
+            background-position: 20px 20px;
+            background-size: 150px;
+            padding-top: 50px;
+        }
+        [data-testid="stSidebarNav"]::before {
+            content: "";
+            margin-left: 20px;
+            margin-top: 10px;
+            position: relative;
+            top: 50px;
+        }
+        [data-testid="stSidebarUserContent"] {
+            margin-top: 10px;
+        }
+    </style>
+    """, unsafe_allow_html=True)
+
+
 
 def validate_password(password):
     """Validate password strength"""
@@ -125,12 +150,26 @@ def signup():
         try:
             user_ref = db.collection('users').document(user['localId'])
             user_ref.set(user_data)
+            
+            # After successful signup, automatically log in the user
+            login_user = auth_instance.sign_in_with_email_and_password(
+                st.session_state.new_email,
+                st.session_state.new_password
+            )
+            
+            # Store user info in session state
+            st.session_state.user = login_user
+            st.session_state.user_id = login_user['localId']
+            st.session_state.id_token = login_user['idToken']
+            st.session_state.user_info = user_data
+            st.session_state.authentication_status = True
+            
+            st.success("Account created successfully! You are now logged in.")
+            st.rerun()
+            
         except Exception as db_error:
             st.error(f"Failed to store user data: {str(db_error)}")
             return
-        
-        st.success("Account created successfully! You can now log in.")
-        st.rerun()
         
     except Exception as e:
         error_message = str(e)
@@ -153,10 +192,17 @@ def login():
         # Get the ID token
         id_token = user['idToken']
         
+        # Get user info from Firestore
+        user_info = get_user_info(user['localId'])
+        if not user_info:
+            st.error("Failed to retrieve user information.")
+            return False
+        
         # Store user info in session state
         st.session_state.user = user
         st.session_state.user_id = user['localId']
-        st.session_state.id_token = id_token  # Store the token
+        st.session_state.id_token = id_token
+        st.session_state.user_info = user_info
         st.session_state.authentication_status = True
         
         return True
@@ -173,6 +219,7 @@ def logout():
 
 def main():
     st.title("Wellness App")
+    # st.sidebar.image("WELLNESS-LOGO.png", width=150)
 
     # Add logout button to sidebar if user is logged in
     if st.session_state.authentication_status:
@@ -238,97 +285,113 @@ def main():
         )
         
         if uploaded_files and st.button("Process Files"):
-            # Get the current user's ID token for authentication
-            try:
-                # Refresh the ID token to ensure it's valid
-                user = auth_instance.refresh(st.session_state.user['refreshToken'])
-                id_token = user['idToken']
-                user_id = st.session_state.user['localId']
+            # Create a loading container
+            with st.spinner("Processing your medical files... This may take a few moments."):
+                # Show progress message
+                progress_placeholder = st.empty()
+                progress_placeholder.info("Initializing file processing...")
                 
-                # Check for duplicate files
-                duplicate_files = []
-                files_to_upload = []
-                
-                # Get existing documents for comparison
-                existing_docs = db.collection('users').document(user_id).collection('documents').stream()
-                existing_filenames = {doc.to_dict()['filename']: doc.to_dict() for doc in existing_docs}
-                
-                for uploaded_file in uploaded_files:
-                    if uploaded_file.name in existing_filenames:
-                        duplicate_files.append(uploaded_file.name)
-                    else:
-                        files_to_upload.append(('files', uploaded_file))
-                
-                if duplicate_files:
-                    st.warning(f"The following files are duplicates and will be skipped: {', '.join(duplicate_files)}")
-                
-                if not files_to_upload:
-                    st.info("No new files to process.")
-                    return
-                
+                # Get the current user's ID token for authentication
                 try:
-                    response = requests.post(
-                        "http://localhost:8080/api/upload",
-                        headers={
-                            'Authorization': f'Bearer {id_token}',
-                            'X-User-ID': user_id
-                        },
-                        files=files_to_upload
-                    )
+                    # Refresh the ID token to ensure it's valid
+                    user = auth_instance.refresh(st.session_state.user['refreshToken'])
+                    id_token = user['idToken']
+                    user_id = st.session_state.user['localId']
                     
-                    if response.status_code == 200:
-                        result = response.json()
-                        logger.info(f"Upload response received: {result.keys()}")
-                        logger.info(f"Response content: {result}")
+                    # Check for duplicate files
+                    progress_placeholder.info("Checking for duplicate files...")
+                    duplicate_files = []
+                    files_to_upload = []
+                    
+                    # Get existing documents for comparison
+                    existing_docs = db.collection('users').document(user_id).collection('documents').stream()
+                    existing_filenames = {doc.to_dict()['filename']: doc.to_dict() for doc in existing_docs}
+                    
+                    for uploaded_file in uploaded_files:
+                        if uploaded_file.name in existing_filenames:
+                            duplicate_files.append(uploaded_file.name)
+                        else:
+                            files_to_upload.append(('files', uploaded_file))
+                    
+                    if duplicate_files:
+                        st.warning(f"The following files are duplicates and will be skipped: {', '.join(duplicate_files)}")
+                    
+                    if not files_to_upload:
+                        st.info("No new files to process.")
+                        return
+                    
+                    try:
+                        progress_placeholder.info("Uploading and analyzing files...")
+                        response = requests.post(
+                            "http://localhost:8080/api/upload",
+                            headers={
+                                'Authorization': f'Bearer {id_token}',
+                                'X-User-ID': user_id
+                            },
+                            files=files_to_upload
+                        )
                         
-                        # Store file information in Firestore
-                        for file_info in result.get('files', []):
-                            logger.info(f"Storing document info: {file_info}")
-                            doc_ref = db.collection('users').document(user_id).collection('documents').add({
-                                'filename': file_info.get('filename'),
-                                'uploadDate': datetime.now(),
-                                'savedAs': file_info.get('saved_as'),
-                                'storageUrl': file_info.get('storage_url'),
-                                'status': 'processed'
-                            })
-                            logger.info(f"Document stored with ID: {doc_ref.id}")
-                        
-                        st.success(result.get('message', "Files processed successfully!"))
-                        st.rerun()
-                        
-                        # Display results in a more organized way
-                        with st.expander("View Processing Results"):
-                            st.write(f"Total Files: {result.get('total_files', 0)}")
+                        if response.status_code == 200:
+                            result = response.json()
+                            logger.info(f"Upload response received: {result.keys()}")
+                            logger.info(f"Response content: {result}")
                             
-                            if result.get('medical_files'):
-                                st.write("Medical Files Processed:")
-                                for filename in result['medical_files']:
-                                    st.write(f"- {filename}")
+                            # Store file information in Firestore
+                            progress_placeholder.info("Saving document information...")
+                            for file_info in result.get('files', []):
+                                logger.info(f"Storing document info: {file_info}")
+                                doc_ref = db.collection('users').document(user_id).collection('documents').add({
+                                    'filename': file_info.get('filename'),
+                                    'uploadDate': datetime.now(),
+                                    'savedAs': file_info.get('saved_as'),
+                                    'storageUrl': file_info.get('storage_url'),
+                                    'status': 'processed'
+                                })
+                                logger.info(f"Document stored with ID: {doc_ref.id}")
                             
-                            if result.get('skipped_files'):
-                                st.write("Skipped Files (No Medical Data):")
-                                for filename in result['skipped_files']:
-                                    st.write(f"- {filename}")
+                            # Clear the progress message
+                            progress_placeholder.empty()
                             
-                            if result.get('analysis'):
-                                st.write("\nAnalysis Results:")
-                                analysis = result['analysis'].get('analysis', {})
-                                if analysis.get('test_results'):
-                                    st.write(f"Found {len(analysis['test_results'])} test results")
-                                if analysis.get('abnormal_values'):
-                                    st.write(f"Found {len(analysis['abnormal_values'])} abnormal values")
-                                if analysis.get('vital_signs'):
-                                    st.write(f"Found {len(analysis['vital_signs'])} vital signs")
+                            # Show success message
+                            st.success("✅ Files processed successfully!")
                             
-                            st.markdown("---")
-                    else:
-                        st.error(f"Upload failed: {response.text}")
+                            # Clear the file uploader by rerunning the app
+                            uploaded_files = None
+                            st.rerun()
+                            
+                            # Display results in a more organized way
+                            with st.expander("View Processing Results"):
+                                st.write(f"Total Files: {result.get('total_files', 0)}")
+                                
+                                if result.get('medical_files'):
+                                    st.write("Medical Files Processed:")
+                                    for filename in result['medical_files']:
+                                        st.write(f"- {filename}")
+                                
+                                if result.get('skipped_files'):
+                                    st.write("Skipped Files (No Medical Data):")
+                                    for filename in result['skipped_files']:
+                                        st.write(f"- {filename}")
+                                
+                                if result.get('analysis'):
+                                    st.write("\nAnalysis Results:")
+                                    analysis = result['analysis'].get('analysis', {})
+                                    if analysis.get('test_results'):
+                                        st.write(f"Found {len(analysis['test_results'])} test results")
+                                    if analysis.get('abnormal_values'):
+                                        st.write(f"Found {len(analysis['abnormal_values'])} abnormal values")
+                                    if analysis.get('vital_signs'):
+                                        st.write(f"Found {len(analysis['vital_signs'])} vital signs")
+                                
+                                st.markdown("---")
+                        else:
+                            st.error(f"Upload failed: {response.text}")
+                    except Exception as e:
+                        st.error(f"Error processing files: {str(e)}")
                 except Exception as e:
-                    st.error(f"Error processing files: {str(e)}")
-            except Exception as e:
-                st.error("Your session has expired. Please log in again.")
-                logout()
-                st.rerun()
+                    st.error("Your session has expired. Please log in again.")
+                    logout()
+                    st.rerun()
 
         # Add a section to view previously uploaded documents
         st.subheader("Your Documents")

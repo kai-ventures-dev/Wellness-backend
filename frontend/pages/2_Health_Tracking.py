@@ -19,6 +19,30 @@ if not firebase_admin._apps:
 db = firestore.client()
 
 st.set_page_config(page_title="Health Tracking", page_icon=None, layout="wide")
+# Add custom CSS to move the logo above the navigation
+st.markdown("""
+    <style>
+        [data-testid="stSidebarNav"] {
+            background-image: url("https://i.postimg.cc/VkMyDfMN/WELLNES-LOGO.png");
+            background-repeat: no-repeat;
+            background-position: 20px 20px;
+            background-size: 150px;
+            padding-top: 50px;
+        }
+        [data-testid="stSidebarNav"]::before {
+            content: "";
+            margin-left: 20px;
+            margin-top: 10px;
+            position: relative;
+            top: 50px;
+        }
+        [data-testid="stSidebarUserContent"] {
+            margin-top: 10px;
+        }
+    </style>
+    """, unsafe_allow_html=True)
+
+
 
 # Check if user is logged in
 if 'user' not in st.session_state or not st.session_state.user:

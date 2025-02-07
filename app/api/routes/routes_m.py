@@ -140,170 +140,170 @@ async def track_user_action(
             detail=f"Failed to track action: {str(e)}"
         )
 
-@router.post("/upload")
-async def upload_files(
-    files: List[UploadFile] = File(..., description="Select multiple files by holding Ctrl or Shift"),
-    authorization: str = Header(None)
-):
-    """
-    Upload and process multiple files with user authentication
-    """
-    if not files:
-        raise HTTPException(status_code=400, detail="No files were uploaded")
+# @router.post("/upload")
+# async def upload_files(
+#     files: List[UploadFile] = File(..., description="Select multiple files by holding Ctrl or Shift"),
+#     authorization: str = Header(None)
+# ):
+#     """
+#     Upload and process multiple files with user authentication
+#     """
+#     if not files:
+#         raise HTTPException(status_code=400, detail="No files were uploaded")
 
-    # Verify user authentication
-    try:
-        decoded_token = await verify_firebase_token(authorization)
-        user_id = decoded_token['uid']
-    except HTTPException as he:
-        raise he
-    except Exception as e:
-        raise HTTPException(status_code=401, detail=f"Authentication failed: {str(e)}")
+#     # Verify user authentication
+#     try:
+#         decoded_token = await verify_firebase_token(authorization)
+#         user_id = decoded_token['uid']
+#     except HTTPException as he:
+#         raise he
+#     except Exception as e:
+#         raise HTTPException(status_code=401, detail=f"Authentication failed: {str(e)}")
 
-    temp_path = None
-    try:
-        combined_text = []
-        cloud_paths = []
-        skipped_files = []
-        medical_files = []
+#     temp_path = None
+#     try:
+#         combined_text = []
+#         cloud_paths = []
+#         skipped_files = []
+#         medical_files = []
 
-        # Process all files and collect their text
-        for file in files:
-            try:
-                logger.info(f"Processing file: {file.filename}")
+#         # Process all files and collect their text
+#         for file in files:
+#             try:
+#                 logger.info(f"Processing file: {file.filename}")
                 
-                # Validate file
-                validate_file(file)
+#                 # Validate file
+#                 validate_file(file)
                 
-                # Generate unique filename and save file temporarily
-                unique_filename = generate_unique_filename(file.filename)
-                current_user_id, temp_path = save_temp_file(file, unique_filename, user_id)
+#                 # Generate unique filename and save file temporarily
+#                 unique_filename = generate_unique_filename(file.filename)
+#                 current_user_id, temp_path = save_temp_file(file, unique_filename, user_id)
                 
-                try:
-                    # Process file with OCR
-                    ocr_result = await process_file(str(temp_path))
+#                 try:
+#                     # Process file with OCR
+#                     ocr_result = await process_file(str(temp_path))
 
-                    # Extract text from OCR result
-                    extracted_text = ""
-                    if isinstance(ocr_result, dict) and "text" in ocr_result:
-                        extracted_text = ocr_result["text"]
+#                     # Extract text from OCR result
+#                     extracted_text = ""
+#                     if isinstance(ocr_result, dict) and "text" in ocr_result:
+#                         extracted_text = ocr_result["text"]
 
-                    if extracted_text:
-                        # Check if the file contains medical data
-                        if await has_medical_data(extracted_text):
-                            if "TYPE: TEXT" in extracted_text:
-                                logger.info("Text document detected")
-                            combined_text.append(extracted_text)
+#                     if extracted_text:
+#                         # Check if the file contains medical data
+#                         if await has_medical_data(extracted_text):
+#                             if "TYPE: TEXT" in extracted_text:
+#                                 logger.info("Text document detected")
+#                             combined_text.append(extracted_text)
                             
-                            # Upload to Firebase Storage
-                            cloud_path = f"uploads/{user_id}/{unique_filename}"
-                            download_url = firebase_handler.upload_file(str(temp_path), cloud_path)
+#                             # Upload to Firebase Storage
+#                             cloud_path = f"uploads/{user_id}/{unique_filename}"
+#                             download_url = firebase_handler.upload_file(str(temp_path), cloud_path)
                             
-                            # Store document info in Firestore
-                            doc_ref = db.collection('users').document(user_id).collection('documents').add({
-                                'filename': file.filename,
-                                'savedAs': unique_filename,
-                                'uploadDate': firestore.SERVER_TIMESTAMP,
-                                'extractedText': extracted_text,
-                                'storageUrl': download_url,
-                                'status': 'processed'
-                            })
+#                             # Store document info in Firestore
+#                             doc_ref = db.collection('users').document(user_id).collection('documents').add({
+#                                 'filename': file.filename,
+#                                 'savedAs': unique_filename,
+#                                 'uploadDate': firestore.SERVER_TIMESTAMP,
+#                                 'extractedText': extracted_text,
+#                                 'storageUrl': download_url,
+#                                 'status': 'processed'
+#                             })
                             
-                            cloud_paths.append({
-                                "filename": file.filename,
-                                "saved_as": unique_filename,
-                                "storage_url": download_url,
-                                "doc_id": doc_ref.id
-                            })
-                            medical_files.append(file.filename)
-                        else:
-                            skipped_files.append(file.filename)
+#                             cloud_paths.append({
+#                                 "filename": file.filename,
+#                                 "saved_as": unique_filename,
+#                                 "storage_url": download_url,
+#                                 "doc_id": doc_ref.id
+#                             })
+#                             medical_files.append(file.filename)
+#                         else:
+#                             skipped_files.append(file.filename)
 
-                    # Delete temporary file
-                    if temp_path and Path(temp_path).exists():
-                        os.remove(temp_path)
+#                     # Delete temporary file
+#                     if temp_path and Path(temp_path).exists():
+#                         os.remove(temp_path)
                     
-                except Exception as e:
-                    if temp_path and Path(temp_path).exists():
-                        os.remove(temp_path)
-                    logger.error(f"Error processing file {file.filename}: {str(e)}")
-                    skipped_files.append(file.filename)
+#                 except Exception as e:
+#                     if temp_path and Path(temp_path).exists():
+#                         os.remove(temp_path)
+#                     logger.error(f"Error processing file {file.filename}: {str(e)}")
+#                     skipped_files.append(file.filename)
                     
-            except Exception as e:
-                logger.error(f"Error handling file {file.filename}: {str(e)}")
-                skipped_files.append(file.filename)
+#             except Exception as e:
+#                 logger.error(f"Error handling file {file.filename}: {str(e)}")
+#                 skipped_files.append(file.filename)
 
-        # Analyze the combined text
-        analysis_result = None
-        if combined_text:
-            logger.info("Medical data found, starting analysis")
-            merged_text = "\n\n=== Next Document ===\n\n".join(combined_text)
-            logger.info("Calling lab_analyzer.analyze_text")
-            analysis_result = lab_analyzer.analyze_text(merged_text)
-            logger.info(f"Analysis result received: {analysis_result}")
+#         # Analyze the combined text
+#         analysis_result = None
+#         if combined_text:
+#             logger.info("Medical data found, starting analysis")
+#             merged_text = "\n\n=== Next Document ===\n\n".join(combined_text)
+#             logger.info("Calling lab_analyzer.analyze_text")
+#             analysis_result = lab_analyzer.analyze_text(merged_text)
+#             logger.info(f"Analysis result received: {analysis_result}")
             
-            # Store lab results in Firestore
-            if analysis_result.get("status") == "success":
-                try:
-                    logger.info("Analysis successful, preparing to store lab results")
-                    # Create a new lab result document
-                    lab_result_data = {
-                        'uploadDate': firestore.SERVER_TIMESTAMP,
-                        'sourceDocuments': medical_files,
-                        'testResults': analysis_result.get("analysis", {}).get("test_results", []),
-                        'abnormalValues': analysis_result.get("analysis", {}).get("abnormal_values", []),
-                        'vitalSigns': analysis_result.get("analysis", {}).get("vital_signs", []),
-                        'summary': analysis_result.get("analysis", {}).get("summary", []),
-                        'status': 'processed',
-                    }
-                    logger.info(f"Lab result data to store: {lab_result_data}")
+#             # Store lab results in Firestore
+#             if analysis_result.get("status") == "success":
+#                 try:
+#                     logger.info("Analysis successful, preparing to store lab results")
+#                     # Create a new lab result document
+#                     lab_result_data = {
+#                         'uploadDate': firestore.SERVER_TIMESTAMP,
+#                         'sourceDocuments': medical_files,
+#                         'testResults': analysis_result.get("analysis", {}).get("test_results", []),
+#                         'abnormalValues': analysis_result.get("analysis", {}).get("abnormal_values", []),
+#                         'vitalSigns': analysis_result.get("analysis", {}).get("vital_signs", []),
+#                         'summary': analysis_result.get("analysis", {}).get("summary", []),
+#                         'status': 'processed',
+#                     }
+#                     logger.info(f"Lab result data to store: {lab_result_data}")
                     
-                    # Add to labResults collection
-                    lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
-                    logger.info(f"Lab results stored with ID: {lab_ref.id}")
+#                     # Add to labResults collection
+#                     lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
+#                     logger.info(f"Lab results stored with ID: {lab_ref.id}")
                     
-                    # Update the analysis result with the document reference
-                    analysis_result["lab_result_id"] = lab_ref.id
-                except Exception as e:
-                    logger.error(f"Error storing lab results: {str(e)}")
-                    analysis_result["lab_storage_error"] = str(e)
-            else:
-                logger.warning(f"Analysis not successful. Status: {analysis_result.get('status')}")
+#                     # Update the analysis result with the document reference
+#                     analysis_result["lab_result_id"] = lab_ref.id
+#                 except Exception as e:
+#                     logger.error(f"Error storing lab results: {str(e)}")
+#                     analysis_result["lab_storage_error"] = str(e)
+#             else:
+#                 logger.warning(f"Analysis not successful. Status: {analysis_result.get('status')}")
 
-        # Initialize response data first
-        response_data = {
-            "user_id": user_id,
-            "total_files": len(files),
-            "medical_files": medical_files if combined_text else [],
-            "skipped_files": skipped_files,
-            "files": cloud_paths
-        }
+#         # Initialize response data first
+#         response_data = {
+#             "user_id": user_id,
+#             "total_files": len(files),
+#             "medical_files": medical_files if combined_text else [],
+#             "skipped_files": skipped_files,
+#             "files": cloud_paths
+#         }
 
-        # Add analysis result or message based on whether medical data was found
-        if combined_text:
-            response_data["analysis"] = analysis_result
-        else:
-            response_data["message"] = "No medical data found in the uploaded files"
-            response_data["analysis"] = {
-                "status": "success",
-                "message": "No medical data found to analyze",
-                "analysis": {
-                    "test_results": [],
-                    "abnormal_values": [],
-                    "vital_signs": [],
-                    "summary": []
-                }
-            }
+#         # Add analysis result or message based on whether medical data was found
+#         if combined_text:
+#             response_data["analysis"] = analysis_result
+#         else:
+#             response_data["message"] = "No medical data found in the uploaded files"
+#             response_data["analysis"] = {
+#                 "status": "success",
+#                 "message": "No medical data found to analyze",
+#                 "analysis": {
+#                     "test_results": [],
+#                     "abnormal_values": [],
+#                     "vital_signs": [],
+#                     "summary": []
+#                 }
+#             }
 
-        return response_data
+#         return response_data
             
-    except Exception as e:
-        # Clean up temp folder in case of error
-        if temp_path:
-            cleanup_temp_folder(Path(temp_path))
+#     except Exception as e:
+#         # Clean up temp folder in case of error
+#         if temp_path:
+#             cleanup_temp_folder(Path(temp_path))
             
-        logger.error(f"Unexpected error: {str(e)}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"An unexpected error occurred: {str(e)}")
+#         logger.error(f"Unexpected error: {str(e)}", exc_info=True)
+#         raise HTTPException(status_code=500, detail=f"An unexpected error occurred: {str(e)}")
 
 @router.get("/files")
 async def list_files(user_id: str = Query(..., description="User ID to list files for")):
@@ -346,7 +346,7 @@ async def list_files(user_id: str = Query(..., description="User ID to list file
         return JSONResponse(
             status_code=500,
             content={"error": f"Failed to list files: {str(e)}"}
-        )
+        ) 
 
 @router.post("/standardize-vital-signs")
 async def standardize_vital_signs_route(vital_signs: List[Dict[str, str]]):
@@ -586,21 +586,50 @@ async def upload_files():
             if analysis_result.get("status") == "success":
                 try:
                     logger.info("Analysis successful, preparing to store lab results")
-                    # Create a new lab result document
-                    lab_result_data = {
-                        'uploadDate': firestore.SERVER_TIMESTAMP,
-                        'sourceDocuments': medical_files,
-                        'testResults': analysis_result.get("analysis", {}).get("test_results", []),
-                        'abnormalValues': analysis_result.get("analysis", {}).get("abnormal_values", []),
-                        'vitalSigns': analysis_result.get("analysis", {}).get("vital_signs", []),
-                        'summary': analysis_result.get("analysis", {}).get("summary", []),
-                        'status': 'processed',
-                    }
-                    logger.info(f"Lab result data to store: {lab_result_data}")
+                    new_lab_data = analysis_result.get("analysis", {})
                     
-                    # Add to labResults collection
-                    lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
-                    logger.info(f"Lab results stored with ID: {lab_ref.id}")
+                    # Get the latest lab results document
+                    lab_results_ref = db.collection('users').document(user_id).collection('labResults')\
+                        .order_by('uploadDate', direction=firestore.Query.DESCENDING).limit(1)
+                    
+                    lab_docs = lab_results_ref.get()
+                    
+                    if len(list(lab_docs)) > 0:
+                        # Update existing document
+                        latest_doc = list(lab_docs)[0]
+                        existing_data = latest_doc.to_dict()
+                        
+                        # Update test results
+                        existing_tests = {test.get('name'): test for test in existing_data.get('testResults', [])}
+                        new_tests = {test.get('name'): test for test in new_lab_data.get('test_results', [])}
+                        
+                        # Merge test results, preferring newer values
+                        merged_tests = {**existing_tests, **new_tests}
+                        
+                        # Update the document
+                        latest_doc.reference.update({
+                            'testResults': list(merged_tests.values()),
+                            'abnormalValues': new_lab_data.get('abnormal_values', []),
+                            'vitalSigns': new_lab_data.get('vital_signs', []),
+                            'summary': new_lab_data.get('summary', []),
+                            'lastUpdated': firestore.SERVER_TIMESTAMP,
+                            'sourceDocuments': firestore.ArrayUnion(medical_files)
+                        })
+                        logger.info("Updated existing lab results document")
+                        lab_ref = latest_doc.reference
+                    else:
+                        # Create new document if none exists
+                        lab_result_data = {
+                            'uploadDate': firestore.SERVER_TIMESTAMP,
+                            'sourceDocuments': medical_files,
+                            'testResults': new_lab_data.get('test_results', []),
+                            'abnormalValues': new_lab_data.get('abnormal_values', []),
+                            'vitalSigns': new_lab_data.get('vital_signs', []),
+                            'summary': new_lab_data.get('summary', []),
+                            'status': 'processed'
+                        }
+                        lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
+                        logger.info("Created new lab results document")
                     
                     # Update the analysis result with the document reference
                     analysis_result["lab_result_id"] = lab_ref.id

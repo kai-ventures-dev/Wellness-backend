@@ -30,48 +30,67 @@ class LabAnalyzer:
 
         # Create the chat prompt template for lab results
         self.lab_template = """You are an experienced medical doctor specializing in laboratory result interpretation and patient care. Analyze the given text and provide a clear, focused assessment.
-
         Given text to analyze:
         {text}
+        Important Analysis Guidelines:
 
-        If the text contains laboratory test results, provide your analysis in this EXACT format:
+        Scan the ENTIRE text thoroughly from beginning to end for ALL lab results
+        Count EVERY laboratory value as a test result and include them ALL in the final output
+        For any missing information:
 
+        If LOINC code is missing: Add appropriate LOINC code from standard medical databases
+        If reference range is missing: Add standard clinical reference ranges
+        If status is missing: Compare value to reference range and add appropriate status
+
+
+        Multiple instances of the same test may appear in different sections of the text
+        For duplicate values of the same test:
+
+        Use the most recent value, or if dates are not available, select the value closest to the reference range
+        Remove all duplicates from the final output
+        If multiple reference ranges are provided for the same test, use the most commonly accepted range
+
+
+        Ensure all unique test results are captured, regardless of where they appear in the text
+
+        Then provide your analysis in this EXACT format:
         TEST RESULTS:
-        [List each test result in this format:]
+        [List ALL unique test results in this format:]
         Test Name | LOINC | Value | Units | Reference Range | Status
         Example: Glucose | 2345-7 | 95 | mg/dL | 70-100 | Normal
-
+        [Include ALL lab values found, adding standard LOINC codes and reference ranges if missing]
         ABNORMAL VALUES:
         [Only abnormal results in this format:]
         Test Name | LOINC | Value | Units | Status
-
         VITAL SIGNS:
-        [Extract any vital signs mentioned in the text. List each vital sign using this format:]
+        [Extract any vital signs mentioned in the text, removing duplicates. List each unique vital sign using this format:]
         Name | Value | Units
         Examples:
         Temperature | 98.6 | °F
         Heart Rate | 72 | bpm
-
         SUMMARY:
-        - Brief explanation of key findings in simple terms
-        - What these results mean for your health
-        - Any immediate concerns requiring attention
-        - Recommended medications or treatments if needed
-        - Essential lifestyle/dietary changes if applicable
-        - When you should get your next check-up
+
+        Brief explanation of key findings in simple terms
+        What these results mean for your health
+        Any immediate concerns requiring attention
+        Recommended medications or treatments if needed
+        Essential lifestyle/dietary changes if applicable
+        When you should get your next check-up
 
         LOINC REFERENCE:
         [List each test with its LOINC details:]
-        - Test Name: LOINC - Description
+
+        Test Name: LOINC - Description
         Example:
-        - Glucose: 2345-7 - Glucose in Serum/Plasma
+        Glucose: 2345-7 - Glucose in Serum/Plasma
+        [Add LOINC codes and descriptions for ALL tests, even if not provided in original text]
 
         If NO laboratory results are found in the text, respond with:
-
         SUMMARY:
-        - What the text contains
-        - Key medical information found (if any)
-        - Important recommendations
+
+        What the text contains
+        Key medical information found (if any)
+        Important recommendations
 
         Note: This is general medical guidance. Please consult your healthcare provider before making any medical decisions."""
 

@@ -67,7 +67,7 @@ def main():
         
         # Read Excel file
         logger.info("Reading Excel file...")
-        excel_path = "data/common_lab_results.xlsx"
+        excel_path = "./data/common_lab_results.xlsx"
         df = pd.read_excel(excel_path)
         
         # Validate required columns
