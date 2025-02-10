@@ -3,11 +3,9 @@ from flask_cors import CORS
 from app.api.routes.routes_m import routes_blueprint
 from app.api.routes.health_tracking import health_blueprint
 from app.api.routes.questions_generator import questions_blueprint
-from flasgger import Swagger
 
 # Create Flask app
 app = Flask(__name__)
-swagger = Swagger(app)
 
 # Configure CORS
 CORS(app, resources={r"/*": {"origins": "*"}})
