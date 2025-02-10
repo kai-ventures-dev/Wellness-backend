@@ -45,7 +45,7 @@ if 'authentication_status' not in st.session_state:
 if 'user_info' not in st.session_state:
     st.session_state.user_info = None
 
-st.set_page_config(page_title="Wellness App", page_icon="🏥", layout="wide")
+st.set_page_config(page_title="Wellness Core AI", page_icon="https://i.postimg.cc/Wbp8CD38/icon.jpg", layout="wide")
 
 # Add custom CSS to move the logo above the navigation
 st.markdown("""
@@ -218,7 +218,11 @@ def logout():
     st.rerun()
 
 def main():
-    st.title("Wellness App")
+    # st.title("Wellness App")
+    st.image("https://i.postimg.cc/VkMyDfMN/WELLNES-LOGO.png", 
+         width=300,
+         use_container_width=False  # Set to True to use full column width
+)
     # st.sidebar.image("WELLNESS-LOGO.png", width=150)
 
     # Add logout button to sidebar if user is logged in
@@ -232,13 +236,28 @@ def main():
     if not st.session_state.authentication_status:
         tab1, tab2 = st.tabs(["Login", "Sign Up"])
         
+        # Add at the top of your file
+# if 'authentication_status' not in st.session_state:
+#     st.session_state.authentication_status = False
+
         with tab1:
             st.header("Login")
             st.text_input("Email", key="email")
             st.text_input("Password", type="password", key="password")
-            if st.button("Login"):
-                login()
             
+            # New login handling code
+            def handle_login():
+                with st.spinner("Logging in..."):
+                    if login():
+                        st.rerun()
+            
+            st.button("Login", key="login_button", on_click=handle_login)
+            # st.text_input("Email", key="email")
+            # st.text_input("Password", type="password", key="password")
+            # if st.button("Login", key="login_button"):
+            #     login()
+            
+
             # Password reset option
             if st.button("Forgot Password?"):
                 if st.session_state.get("email"):
