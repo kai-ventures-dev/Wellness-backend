@@ -3,9 +3,8 @@ import pyrebase
 import requests
 from datetime import datetime
 import firebase_admin
-from firebase_admin import credentials, firestore, auth
+from firebase_admin import firestore
 import logging
-import pandas as pd
 import os
 
 # Initialize logger
