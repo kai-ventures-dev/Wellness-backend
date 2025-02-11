@@ -23,18 +23,30 @@ def generate_questions(user_id):
     try:
         authorization = request.headers.get('Authorization')
         if not authorization:
-            raise jsonify({'error': 'Authorization header is required'}, 401)
+            return jsonify({
+                'status': 'error',
+                'message': 'Authorization header is required'
+            }), 401
 
         # Verify user authentication (you should implement this based on your auth system)
         # verify_firebase_token(authorization)
 
         # Fetch user's documents from Firestore
         documents = []
-        lab_results = []
-
-        # Get documents
         docs_ref = db.collection('users').document(user_id).collection('documents').stream()
-        for doc in docs_ref:
+        
+        # Convert the stream to a list to check if it's empty
+        docs_list = list(docs_ref)
+        
+        if not docs_list:
+            return jsonify({
+                'status': 'info',
+                'message': 'No medical documents found',
+                'details': 'Please upload your medical documents first to generate personalized questions.'
+            }), 200
+
+        # Process documents if they exist
+        for doc in docs_list:
             doc_data = doc.to_dict()
             if 'extractedText' in doc_data:
                 documents.append(doc_data['extractedText'])
@@ -124,6 +136,7 @@ def generate_questions(user_id):
     except Exception as e:
         logger.error(f"Error generating questions: {str(e)}")
         return jsonify({
-            'error': f'Error generating questions: {str(e)}',
-            'status_code': 500
-        }, 500)
+            'status': 'error',
+            'message': 'Error generating questions',
+            'details': str(e)
+        }), 500
