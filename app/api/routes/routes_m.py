@@ -14,9 +14,13 @@ from firebase_admin import auth, firestore
 from flask import Blueprint, request, jsonify
 from werkzeug.utils import secure_filename
 import tempfile
+import json
 
 # Set up logging
 logger = logging.getLogger(__name__)
+
+# Initialize OpenAI client
+client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
 
 router = APIRouter()
 db = firestore.client()
@@ -44,8 +48,6 @@ async def verify_firebase_token(authorization: str = Header(None)) -> dict:
 async def analyze_action_impact(user_id: str, action: UserAction, medical_data: dict) -> dict:
     """Analyze the potential impact of user actions on their health metrics using GPT-4."""
     try:
-        client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
-        
         # Prepare the prompt for GPT
         system_prompt = """You are a healthcare expert. Based on the specific action value and current medical data:
         1. Identify specific metrics that will be most impacted
@@ -253,6 +255,67 @@ async def upload_files():
             
             response_data["analysis"] = analysis_result
             response_data["message"] = "Files processed successfully with medical data analysis"
+
+            # Generate questions from the combined text
+            system_prompt = """You are an expert medical assistant helping patients prepare questions for their healthcare visits. 
+            Generate questions from the PATIENT'S PERSPECTIVE based on their medical records. The questions should help patients 
+            better understand their condition and get the most out of their healthcare visit.
+
+            Important Guidelines:
+            1. Write questions in FIRST PERSON (using "I", "my", "me") from the patient's perspective
+            2. Focus on helping patients understand their:
+               - Test results and what they mean
+               - Symptoms and conditions
+               - Medications and side effects
+               - Treatment plans and follow-ups
+               - Lifestyle changes and recommendations
+            3. Make questions clear and easy to understand
+            4. Avoid medical jargon or explain it when necessary
+            5. Context must explain the specific finding or observation that prompted the question
+
+            Examples of good context formatting:
+            ❌ "Based on your recent visit"
+            ✅ "Recent visit reported ongoing headaches and high blood pressure readings of 140/90 mmHg"
+            ❌ "Due to medication changes"
+            ✅ "New prescription for lisinopril 10mg daily was added to manage blood pressure"
+            ❌ "For follow-up care"
+            ✅ "Previous visit recommended follow-up imaging for the lung nodule found on chest X-ray"
+
+            Format the response as a JSON object with:
+            {
+                "questions": [
+                    {
+                        "question": "Clear, first-person question from patient's perspective",
+                        "category": "Lab Results/Symptoms/Medications/Treatment Follow-up",
+                        "context": "Specific medical finding, observation, or recommendation that prompted this question",
+                        "priority": "High/Medium/Low based on medical significance"
+                    }
+                ]
+            }"""
+
+            # Get questions from GPT
+            questions_response = client.chat.completions.create(
+                model="gpt-4o-mini",
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": f"Generate personalized questions based on these medical records:\n\n{merged_text}"}
+                ],
+                response_format={"type": "json_object"},
+                temperature=0.7
+            )
+            
+            questions_data = json.loads(questions_response.choices[0].message.content)
+            
+            # Store questions in Firestore
+            questions_doc = {
+                'questions': questions_data['questions'],
+                'generatedAt': firestore.SERVER_TIMESTAMP,
+                'sourceDocuments': medical_files
+            }
+            
+            # Store in a separate questions collection
+            db.collection('users').document(user_id).collection('generatedQuestions').add(questions_doc)
+
         else:
             response_data["message"] = "No medical data found in the uploaded files"
             response_data["analysis"] = {
