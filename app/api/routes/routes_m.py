@@ -220,15 +220,20 @@ async def upload_files():
                         # Merge test results, preferring newer values
                         merged_tests = {**existing_tests, **new_tests}
                         
-                        # Update the document
-                        latest_doc.reference.update({
+                        # Only call ArrayUnion if medical_files is not empty
+                        update_data = {
                             'testResults': list(merged_tests.values()),
                             'abnormalValues': new_lab_data.get('abnormal_values', []),
                             'vitalSigns': new_lab_data.get('vital_signs', []),
                             'summary': new_lab_data.get('summary', []),
                             'lastUpdated': firestore.SERVER_TIMESTAMP,
-                            'sourceDocuments': firestore.ArrayUnion(medical_files)
-                        })
+                        }
+                        
+                        # Only add sourceDocuments if medical_files is not empty
+                        if medical_files:
+                            update_data['sourceDocuments'] = firestore.ArrayUnion(medical_files)
+                        
+                        latest_doc.reference.update(update_data)
                         logger.info("Updated existing lab results document")
                         lab_ref = latest_doc.reference
                     else:
@@ -365,3 +370,61 @@ def list_files(user_id):
 
     except Exception as e:
         return jsonify({'error': f'Error listing files: {str(e)}'}), 500
+
+@routes_blueprint.route('/lab-results/<user_id>', methods=['GET'])
+def get_lab_results(user_id):
+    try:
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        # Verify Firebase token
+        token = authorization.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+            if decoded_token['uid'] != user_id:
+                return jsonify({'error': 'User ID mismatch'}), 403
+        except Exception as e:
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
+
+        # Get the latest lab results document
+        lab_results_ref = db.collection('users').document(user_id).collection('labResults')\
+            .order_by('uploadDate', direction=firestore.Query.DESCENDING).limit(1)
+        
+        lab_docs = lab_results_ref.get()
+        
+        if len(list(lab_docs)) > 0:
+            # Get the latest document
+            latest_doc = list(lab_docs)[0]
+            lab_data = latest_doc.to_dict()
+            
+            return jsonify({
+                'status': 'success',
+                'data': {
+                    'testResults': lab_data.get('testResults', []),
+                    'abnormalValues': lab_data.get('abnormalValues', []),
+                    'vitalSigns': lab_data.get('vitalSigns', []),
+                    'summary': lab_data.get('summary', []),
+                    'uploadDate': lab_data.get('uploadDate'),
+                    'id': latest_doc.id
+                }
+            }), 200
+        else:
+            return jsonify({
+                'status': 'success',
+                'data': {
+                    'testResults': [],
+                    'abnormalValues': [],
+                    'vitalSigns': [],
+                    'summary': [],
+                    'message': 'No lab results found'
+                }
+            }), 200
+
+    except Exception as e:
+        logger.error(f"Error fetching lab results: {str(e)}")
+        return jsonify({
+            'status': 'error',
+            'error': f'Error fetching lab results: {str(e)}'
+        }), 500
