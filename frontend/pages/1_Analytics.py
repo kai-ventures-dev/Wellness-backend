@@ -1,15 +1,13 @@
 import streamlit as st
 import plotly.graph_objects as go
 import pandas as pd
-from datetime import datetime
 import re
 import logging
 import firebase_admin
 from firebase_admin import firestore, auth
 import os
-import requests
 from openai import OpenAI
-import json
+from datetime import datetime
 
 # API Configuration
 API_URL = "http://localhost:8080"  # Flask backend URL
@@ -295,26 +293,32 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
     user_id = st.session_state.user_id
     
     try:
-        # Fetch lab results from Firestore
-        logger.info(f"Fetching lab results for user: {user_id}")
-        lab_results_ref = db.collection('users').document(user_id).collection('labResults').stream()
-        lab_results = []
-        test_data = []
+        # Add timing measurement
+        start_time = datetime.now()
         
-        for doc in lab_results_ref:
-            lab_data = doc.to_dict()
-            logger.info(f"Processing lab result document: {doc.id}")
-            if lab_data:
-                logger.info(f"Lab data fields: {list(lab_data.keys())}")
-                # Check if testResults exists in the document
-                if 'testResults' in lab_data and lab_data['testResults']:
-                    logger.info(f"Found {len(lab_data['testResults'])} test results")
-                    test_data.extend(lab_data['testResults'])
-                # Also check for extracted text that might contain test results
-                elif 'extractedText' in lab_data:
-                    logger.info(f"Found extracted text in document")
-                    lab_results.append(lab_data)
-        
+        # Show loading spinner when initially loading
+        with st.spinner("Loading your health metrics..."):
+            # Fetch lab results from Firestore
+            logger.info(f"Fetching lab results for user: {user_id}")
+            lab_results_ref = db.collection('users').document(user_id).collection('labResults').stream()
+            end_time = datetime.now()
+            logger.info(f"Time to fetch data: {end_time - start_time}")
+            
+            lab_results = []
+            test_data = []
+            
+            # Process the fetched data
+            process_start = datetime.now()
+            for doc in lab_results_ref:
+                lab_data = doc.to_dict()
+                if lab_data:
+                    if 'testResults' in lab_data and lab_data['testResults']:
+                        test_data.extend(lab_data['testResults'])
+                    elif 'extractedText' in lab_data:
+                        lab_results.append(lab_data)
+            process_end = datetime.now()
+            logger.info(f"Time to process data: {process_end - process_start}")
+
         logger.info(f"Found {len(test_data)} test results and {len(lab_results)} lab documents")
         
         if not test_data and not lab_results:
@@ -329,30 +333,36 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
                     graph_tab, table_tab = st.tabs(["📈 Graph View", "📊 Table View"])
                     
                     with table_tab:
-                        # Create DataFrame for table view
+                        # Optimize table data creation - do it once
                         table_data = []
                         for test in test_data:
                             try:
-                                value = float(test.get('value', '0').split()[0])
-                                range_str = test.get('range', '')
-                                range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
-                                
-                                if range_match:
-                                    min_val = float(range_match.group(1))
-                                    max_val = float(range_match.group(2))
+                                value_str = str(test.get('value', '0')).split()[0]
+                                if value_str.replace('.', '').replace('-', '').isdigit():
+                                    value = float(value_str)
+                                    range_str = test.get('range', '')
                                     
-                                    # Determine status
-                                    if value < min_val:
-                                        status = "LOW"
-                                    elif value > max_val:
-                                        status = "HIGH"
-                                    else:
-                                        status = "NORMAL"
+                                    if not range_str:
+                                        range_str = "0-100"
+                                    
+                                    range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
+                                    status = "UNKNOWN"
+                                    
+                                    if range_match:
+                                        min_val = float(range_match.group(1))
+                                        max_val = float(range_match.group(2))
+                                        
+                                        if value < min_val:
+                                            status = "LOW"
+                                        elif value > max_val:
+                                            status = "HIGH"
+                                        else:
+                                            status = "NORMAL"
                                     
                                     table_data.append({
                                         'Test Name': test.get('name', ''),
                                         'Value': f"{value} {test.get('units', '')}",
-                                        'Normal Range': f"{min_val}-{max_val} {test.get('units', '')}",
+                                        'Normal Range': range_str,
                                         'Status': status
                                     })
                             except (ValueError, AttributeError) as e:
@@ -361,170 +371,103 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
                         if table_data:
                             df = pd.DataFrame(table_data)
                             
-                            # Style the DataFrame
+                            # Simplified styling function
                             def highlight_status(val):
-                                if val == 'HIGH' or val == 'LOW':
-                                    return 'color: red'
-                                elif val == 'NORMAL':
-                                    return 'color: green'
-                                return ''
+                                return 'color: red' if val in ['HIGH', 'LOW'] else 'color: green' if val == 'NORMAL' else ''
                             
-                            styled_df = df.style.applymap(
-                                highlight_status,
-                                subset=['Status']
-                            )
-                            
+                            styled_df = df.style.applymap(highlight_status, subset=['Status'])
                             st.dataframe(styled_df, use_container_width=True)
                         else:
                             st.info("No test results available for table view.")
                     
                     with graph_tab:
-                        # Add guide for graph view
-                        with st.expander("📖 How to read the graph"):
-                            st.markdown("""
-                            This visualization shows your test results:
-                            - The green bar represents the normal range for each test
-                            - The marker shows your actual test value
-                            - Red markers indicate values outside the normal range
-                            - Hover over points to see exact values and ranges
-                            """)
-                        
-                        # Add explanation type selector
-                        explanation_type = st.selectbox(
-                            "Select explanation type",
-                            options=["Simple", "Technical"],
-                            key="explanation_type",
-                            index=0  # Default to Simple
-                        )
-                        
-                        # Process test data for visualization
+                        # Process test data for visualization once
                         numeric_tests = []
                         for test in test_data:
                             try:
                                 value_str = str(test.get('value', '')).split()[0]
                                 if value_str.replace('.', '').replace('-', '').isdigit():
-                                    # Get LOINC code from test data
-                                    loinc_code = test.get('loinc', '')
-                                    if loinc_code:
-                                        # Fetch explanation from Firestore
-                                        doc_ref = db.collection('common_lab_results').document(str(loinc_code))
-                                        doc = doc_ref.get()
-                                        if doc.exists:
-                                            doc_data = doc.to_dict()
-                                            test['simple_explanation'] = doc_data.get('Basic_Explanation', 'No explanation available')
-                                            test['technical_explanation'] = doc_data.get('Technical_Explanation', 'No explanation available')
                                     numeric_tests.append(test)
-                            except (ValueError, AttributeError) as e:
-                                logger.error(f"Error processing test value: {str(e)}")
+                            except (ValueError, AttributeError):
                                 continue
                         
                         if numeric_tests:
-                            # Create a single figure for all test results
+                            # Create single figure with all data
                             fig = go.Figure()
                             
-                            # Sort tests by name for consistent display
-                            sorted_tests = sorted(numeric_tests, key=lambda x: x.get('name', ''))
-                            
-                            # Process test data
+                            # Process all data at once
                             x_values = []
                             y_values = []
                             colors = []
                             hover_texts = []
                             
-                            for test in sorted_tests:
+                            for test in sorted(numeric_tests, key=lambda x: x.get('name', '')):
                                 try:
                                     value = float(test.get('value', '0').split()[0])
-                                    range_str = test.get('range', '')
+                                    range_str = test.get('range', '0-100')
                                     range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
                                     
                                     if range_match:
                                         min_val = float(range_match.group(1))
                                         max_val = float(range_match.group(2))
                                         
-                                        # Determine status and color
-                                        if value < min_val:
-                                            status = "TOO LOW"
-                                            color = 'red'
-                                        elif value > max_val:
-                                            status = "TOO HIGH"
-                                            color = 'red'
-                                        else:
-                                            status = "NORMAL"
-                                            color = 'green'
+                                        color = 'red' if value < min_val or value > max_val else 'green'
+                                        status = "TOO LOW" if value < min_val else "TOO HIGH" if value > max_val else "NORMAL"
                                         
                                         x_values.append(test.get('name', ''))
                                         y_values.append(value)
                                         colors.append(color)
                                         
-                                        # Add explanation based on selected type
-                                        explanation = test.get('simple_explanation' if explanation_type == "Simple" else 'technical_explanation', 'No explanation available')
-                                        
-                                        hover_texts.append(
+                                        hover_text = (
                                             f"Value: {value} {test.get('units', '')}<br>"
                                             f"Status: {status}<br>"
-                                            f"Normal Range: {min_val}-{max_val}<br>"
-                                            f"LOINC: {test.get('loinc', 'N/A')}<br>"
-                                            f"Explanation: {explanation}"
+                                            f"Range: {range_str}"
                                         )
+                                        hover_texts.append(hover_text)
                                         
-                                        # Add reference range as shaded area
-                                        fig.add_shape(
-                                            type="rect",
-                                            x0=len(y_values)-1-0.4,
-                                            x1=len(y_values)-1+0.4,
-                                            y0=min_val,
-                                            y1=max_val,
-                                            fillcolor="rgba(0, 255, 0, 0.1)",
-                                            line=dict(width=0),
-                                            layer="below"
-                                        )
-                                except (ValueError, AttributeError) as e:
+                                except (ValueError, AttributeError):
                                     continue
                             
-                            if y_values:
-                                # Add the line connecting points
-                                fig.add_trace(go.Scatter(
-                                    x=list(range(len(x_values))),
-                                    y=y_values,
-                                    mode='lines+markers',
-                                    line=dict(color='gray', width=2),
-                                    marker=dict(
-                                        size=10,
-                                        color=colors,
-                                        symbol='circle',
-                                        line=dict(color='white', width=1)
-                                    ),
-                                    text=hover_texts,
-                                    hoverinfo='text'
-                                ))
-                                
-                                # Update layout
-                                fig.update_layout(
-                                    height=400,
-                                    margin=dict(l=50, r=50, t=30, b=100),
-                                    showlegend=False,
-                                    xaxis=dict(
-                                        ticktext=x_values,
-                                        tickvals=list(range(len(x_values))),
-                                        tickangle=45,
-                                        title="",
-                                        gridcolor='rgba(128, 128, 128, 0.2)',
-                                        showgrid=True,
-                                    ),
-                                    yaxis=dict(
-                                        title="Value",
-                                        gridcolor='rgba(128, 128, 128, 0.2)',
-                                        showgrid=True,
-                                        zeroline=False
-                                    ),
-                                    plot_bgcolor='white',
-                                    paper_bgcolor='white'
-                                )
-                                
-                                # Display the figure
-                                st.plotly_chart(fig, use_container_width=True)
-                            else:
-                                st.info("No numeric test results available for visualization.")
+                            # Single trace addition
+                            fig.add_trace(go.Scatter(
+                                x=list(range(len(x_values))),
+                                y=y_values,
+                                mode='lines+markers',
+                                line=dict(color='gray', width=2),
+                                marker=dict(
+                                    size=10,
+                                    color=colors,
+                                    symbol='circle',
+                                    line=dict(color='white', width=1)
+                                ),
+                                text=hover_texts,
+                                hoverinfo='text'
+                            ))
+                            
+                            # Single layout update
+                            fig.update_layout(
+                                height=400,
+                                margin=dict(l=50, r=50, t=30, b=100),
+                                showlegend=False,
+                                xaxis=dict(
+                                    ticktext=x_values,
+                                    tickvals=list(range(len(x_values))),
+                                    tickangle=45,
+                                    title="",
+                                    gridcolor='rgba(128, 128, 128, 0.2)',
+                                    showgrid=True,
+                                ),
+                                yaxis=dict(
+                                    title="Value",
+                                    gridcolor='rgba(128, 128, 128, 0.2)',
+                                    showgrid=True,
+                                    zeroline=False
+                                ),
+                                plot_bgcolor='white',
+                                paper_bgcolor='white'
+                            )
+                            
+                            st.plotly_chart(fig, use_container_width=True)
                         else:
                             st.info("No numeric test results found for visualization.")
                 else:
@@ -586,6 +529,41 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
                 with summary_tab:
                     st.markdown("### Overall Health Summary")
                     st.write(fallback_analysis.get('summary'))
+                    
+                    # Process test data for analysis using same logic as graph/table
+                    high_count = 0
+                    low_count = 0
+                    normal_count = 0
+                    
+                    for test in test_data:
+                        try:
+                            value_str = str(test.get('value', '0')).split()[0]
+                            if value_str.replace('.', '').replace('-', '').isdigit():
+                                value = float(value_str)
+                                range_str = test.get('range', '')
+                                
+                                # Use same logic as graph view - default range if none provided
+                                if not range_str:
+                                    range_str = "0-100"
+                                
+                                range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
+                                
+                                if range_match:
+                                    min_val = float(range_match.group(1))
+                                    max_val = float(range_match.group(2))
+                                    
+                                    if value < min_val:
+                                        low_count += 1
+                                    elif value > max_val:
+                                        high_count += 1
+                                    else:
+                                        normal_count += 1
+                                else:
+                                    normal_count += 1  # Default to normal if range format is invalid
+                                
+                        except (ValueError, AttributeError) as e:
+                            logger.error(f"Error processing test for summary: {test.get('name', 'Unknown')} - {str(e)}")
+                            continue
                     
                     # Display metrics
                     col1, col2, col3 = st.columns(3)

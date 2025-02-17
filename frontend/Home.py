@@ -138,7 +138,7 @@ def signup():
                 st.success("Account created successfully!")
                 # Switch to login tab
                 st.session_state.show_login = True
-                st.rerun()
+                # st.rerun()
             else:
                 error_data = response.json()
                 st.error(f"Signup failed: {error_data.get('message', 'Unknown error')}")
@@ -257,7 +257,7 @@ def main():
                 def handle_login():
                     with st.spinner("Logging in..."):
                         if login():
-                            st.rerun()
+                            print("login successful")
                 
                 st.button("Login", key="login_button", on_click=handle_login)
 

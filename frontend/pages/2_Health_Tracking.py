@@ -157,12 +157,14 @@ with track_tab:
                         "category": category
                     })
 
-                # Store in Firestore
-                user_id = st.session_state.user['localId']
-                db.collection('users').document(user_id).collection('health_actions').add(action_data)
-                
-                st.success("Action tracked successfully!")
-                st.rerun()
+                # Fix: Get user ID correctly from session state
+                if 'user_id' in st.session_state:
+                    user_id = st.session_state.user_id
+                    db.collection('users').document(user_id).collection('health_actions').add(action_data)
+                    st.success("Action tracked successfully!")
+                    st.rerun()
+                else:
+                    st.error("User ID not found. Please log in again.")
 
             except Exception as e:
                 st.error(f"Error tracking action: {str(e)}")
@@ -177,138 +179,142 @@ with impact_tab:
     with col2:
         end_date = st.date_input("End Date", value=datetime.now())
 
-    # Get user's health actions
+    # Fix: Get user's health actions with correct user ID
     try:
-        user_id = st.session_state.user['localId']
-        actions = db.collection('users').document(user_id).collection('health_actions')\
-            .where('timestamp', '>=', datetime.combine(start_date, datetime.min.time()))\
-            .where('timestamp', '<=', datetime.combine(end_date, datetime.max.time()))\
-            .stream()
-        
-        actions_data = []
-        for action in actions:
-            action_dict = action.to_dict()
-            action_dict['id'] = action.id
-            actions_data.append(action_dict)
-
-        if actions_data:
-            # Convert to DataFrame for analysis
-            df = pd.DataFrame(actions_data)
+        if 'user_id' in st.session_state:
+            user_id = st.session_state.user_id
+            actions = db.collection('users').document(user_id).collection('health_actions')\
+                .where('timestamp', '>=', datetime.combine(start_date, datetime.min.time()))\
+                .where('timestamp', '<=', datetime.combine(end_date, datetime.max.time()))\
+                .stream()
             
-            # Time series visualization
-            st.subheader("Actions Over Time")
-            
-            # Create figure with secondary y-axis
-            fig = go.Figure()
+            actions_data = []
+            for action in actions:
+                action_dict = action.to_dict()
+                action_dict['id'] = action.id
+                actions_data.append(action_dict)
 
-            # Add traces for different metrics
-            categories = df['category'].unique()
-            for category in categories:
-                category_data = df[df['category'] == category]
-                fig.add_trace(
-                    go.Scatter(
-                        x=category_data['timestamp'],
-                        y=[1] * len(category_data),
-                        name=category,
-                        mode='markers',
-                        hovertext=[f"{row['type']}: {row['notes']}" for _, row in category_data.iterrows()]
-                    )
-                )
+            if actions_data:
+                # Convert to DataFrame for analysis
+                df = pd.DataFrame(actions_data)
+                
+                # Time series visualization
+                st.subheader("Actions Over Time")
+                
+                # Create figure with secondary y-axis
+                fig = go.Figure()
 
-            # Update layout
-            fig.update_layout(
-                title="Health Actions Timeline",
-                xaxis_title="Date",
-                height=400,
-                showlegend=True,
-                hovermode='closest'
-            )
-            st.plotly_chart(fig, use_container_width=True)
-
-            # Impact Analysis
-            st.subheader("Impact Analysis")
-            
-            # Create tabs for different analysis views
-            impact_tabs = st.tabs(["Energy Levels", "Mood Trends", "Activity Patterns"])
-            
-            with impact_tabs[0]:
-                # Energy levels analysis
-                energy_df = df[df['impact'].apply(lambda x: 'energy_level' in x)]
-                if not energy_df.empty:
-                    energy_levels = pd.DataFrame([
-                        {'timestamp': row['timestamp'], 
-                         'energy_level': row['impact']['energy_level'],
-                         'activity': f"{row['category']} - {row['type']}"} 
-                        for _, row in energy_df.iterrows()
-                    ])
-                    
-                    fig = go.Figure()
+                # Add traces for different metrics
+                categories = df['category'].unique()
+                for category in categories:
+                    category_data = df[df['category'] == category]
                     fig.add_trace(
                         go.Scatter(
-                            x=energy_levels['timestamp'],
-                            y=energy_levels['energy_level'],
-                            mode='lines+markers',
-                            name='Energy Level',
-                            hovertext=energy_levels['activity']
+                            x=category_data['timestamp'],
+                            y=[1] * len(category_data),
+                            name=category,
+                            mode='markers',
+                            hovertext=[f"{row['type']}: {row['notes']}" for _, row in category_data.iterrows()]
                         )
                     )
-                    fig.update_layout(
-                        title="Energy Levels Over Time",
-                        xaxis_title="Date",
-                        yaxis_title="Energy Level",
-                        height=400
-                    )
-                    st.plotly_chart(fig, use_container_width=True)
-            
-            with impact_tabs[1]:
-                # Mood trends analysis
-                mood_df = df[df['impact'].apply(lambda x: 'mood' in x)]
-                if not mood_df.empty:
-                    mood_data = pd.DataFrame([
-                        {'timestamp': row['timestamp'], 
-                         'mood': row['impact']['mood'],
-                         'activity': f"{row['category']} - {row['type']}"} 
-                        for _, row in mood_df.iterrows()
-                    ])
-                    
-                    fig = go.Figure()
-                    fig.add_trace(
-                        go.Scatter(
-                            x=mood_data['timestamp'],
-                            y=mood_data['mood'],
-                            mode='lines+markers',
-                            name='Mood',
-                            hovertext=mood_data['activity']
-                        )
-                    )
-                    fig.update_layout(
-                        title="Mood Trends Over Time",
-                        xaxis_title="Date",
-                        yaxis_title="Mood",
-                        height=400
-                    )
-                    st.plotly_chart(fig, use_container_width=True)
-            
-            with impact_tabs[2]:
-                # Activity patterns
-                st.write("Activity Frequency by Category")
-                activity_counts = df['category'].value_counts()
-                fig = go.Figure(data=[
-                    go.Bar(
-                        x=activity_counts.index,
-                        y=activity_counts.values
-                    )
-                ])
+
+                # Update layout
                 fig.update_layout(
-                    title="Activity Distribution",
-                    xaxis_title="Category",
-                    yaxis_title="Number of Activities",
-                    height=400
+                    title="Health Actions Timeline",
+                    xaxis_title="Date",
+                    height=400,
+                    showlegend=True,
+                    hovermode='closest'
                 )
                 st.plotly_chart(fig, use_container_width=True)
 
+                # Impact Analysis
+                st.subheader("Impact Analysis")
+                
+                # Create tabs for different analysis views
+                impact_tabs = st.tabs(["Energy Levels", "Mood Trends", "Activity Patterns"])
+                
+                with impact_tabs[0]:
+                    # Energy levels analysis
+                    energy_df = df[df['impact'].apply(lambda x: 'energy_level' in x)]
+                    if not energy_df.empty:
+                        energy_levels = pd.DataFrame([
+                            {'timestamp': row['timestamp'], 
+                             'energy_level': row['impact']['energy_level'],
+                             'activity': f"{row['category']} - {row['type']}"} 
+                            for _, row in energy_df.iterrows()
+                        ])
+                        
+                        fig = go.Figure()
+                        fig.add_trace(
+                            go.Scatter(
+                                x=energy_levels['timestamp'],
+                                y=energy_levels['energy_level'],
+                                mode='lines+markers',
+                                name='Energy Level',
+                                hovertext=energy_levels['activity']
+                            )
+                        )
+                        fig.update_layout(
+                            title="Energy Levels Over Time",
+                            xaxis_title="Date",
+                            yaxis_title="Energy Level",
+                            height=400
+                        )
+                        st.plotly_chart(fig, use_container_width=True)
+                
+                with impact_tabs[1]:
+                    # Mood trends analysis
+                    mood_df = df[df['impact'].apply(lambda x: 'mood' in x)]
+                    if not mood_df.empty:
+                        mood_data = pd.DataFrame([
+                            {'timestamp': row['timestamp'], 
+                             'mood': row['impact']['mood'],
+                             'activity': f"{row['category']} - {row['type']}"} 
+                            for _, row in mood_df.iterrows()
+                        ])
+                        
+                        fig = go.Figure()
+                        fig.add_trace(
+                            go.Scatter(
+                                x=mood_data['timestamp'],
+                                y=mood_data['mood'],
+                                mode='lines+markers',
+                                name='Mood',
+                                hovertext=mood_data['activity']
+                            )
+                        )
+                        fig.update_layout(
+                            title="Mood Trends Over Time",
+                            xaxis_title="Date",
+                            yaxis_title="Mood",
+                            height=400
+                        )
+                        st.plotly_chart(fig, use_container_width=True)
+                
+                with impact_tabs[2]:
+                    # Activity patterns
+                    st.write("Activity Frequency by Category")
+                    activity_counts = df['category'].value_counts()
+                    fig = go.Figure(data=[
+                        go.Bar(
+                            x=activity_counts.index,
+                            y=activity_counts.values
+                        )
+                    ])
+                    fig.update_layout(
+                        title="Activity Distribution",
+                        xaxis_title="Category",
+                        yaxis_title="Number of Activities",
+                        height=400
+                    )
+                    st.plotly_chart(fig, use_container_width=True)
+
+            else:
+                st.info("No health actions recorded in the selected date range. Start tracking actions to see the impact analysis.")
+
         else:
-            st.info("No health actions recorded in the selected date range. Start tracking actions to see the impact analysis.")
+            st.error("User ID not found. Please log in again.")
 
     except Exception as e:
         st.error(f"Error loading impact analysis: {str(e)}")
