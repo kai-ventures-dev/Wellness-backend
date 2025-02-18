@@ -2,10 +2,32 @@ import streamlit as st
 import requests
 import logging
 from datetime import datetime
+import json
 
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# API Configuration
+API_URL = "http://localhost:8080"  # Flask backend URL
+
+@st.cache_data(ttl=3600, show_spinner=False)  # Cache for 1 hour
+def fetch_questions(user_id, token):
+    """Fetch and cache questions from API"""
+    try:
+        headers = {
+            'Authorization': f'Bearer {token}'
+        }
+        response = requests.get(
+            f"{API_URL}/api/generate-questions/{user_id}",
+            headers=headers
+        )
+        if response.status_code == 200:
+            return response.json()
+        return None
+    except Exception as e:
+        logger.error(f"Error fetching questions: {str(e)}")
+        return None
 
 st.set_page_config(page_title="Generated Questions", page_icon="❓", layout="wide")
 # Add custom CSS to move the logo above the navigation
@@ -31,13 +53,6 @@ st.markdown("""
     </style>
     """, unsafe_allow_html=True)
 
-
-
-# Check if user is logged in
-if 'user' not in st.session_state or not st.session_state.user:
-    st.warning("Please log in to view this page.")
-    st.stop()
-
 def get_priority_order(priority):
     """Helper function to convert priority to numeric value for sorting"""
     priority_map = {"High": 1, "Medium": 2, "Low": 3}
@@ -49,24 +64,28 @@ def display_questions():
             st.error("Session expired. Please log in again.")
             st.stop()
 
-        # Always show the title first
+        # First show the title
         st.title("📋 Questions to Ask Your Healthcare Provider")
 
-        with st.spinner("Loading your personalized healthcare questions..."):
-            response = requests.get(
-                f"http://localhost:8080/api/questions/generate-questions/{st.session_state.user_id}",
-                headers={"Authorization": f"Bearer {st.session_state.id_token}"}
+        # Then show the refresh button in a smaller column
+        col1, col2, col3 = st.columns([2, 1, 2])
+        with col1:
+            if st.button("Refresh"):
+                # Clear cache and rerun
+                fetch_questions.clear()
+                st.rerun()
+
+        with st.spinner("Generating personalized healthcare questions..."):
+            # Use cached function to fetch questions
+            response_data = fetch_questions(
+                st.session_state.user_id,
+                st.session_state.id_token
             )
 
-            if response.status_code == 200:
-                data = response.json()
-                
-                # Check if questions exist and handle the nested structure
+            if response_data:
+                data = response_data
                 if data.get("status") == "success":
-                    questions = data.get("questions", [])
-                    # If questions is a list with one item containing a questions list
-                    if questions and isinstance(questions[0], dict) and "questions" in questions[0]:
-                        questions = questions[0]["questions"]
+                    questions = data.get("data", {}).get("questions", [])
                     
                     if not questions:
                         st.info("""
@@ -82,7 +101,6 @@ def display_questions():
                         - Make the most of your healthcare visits
                         - Keep track of important health metrics
                         """)
-
                     else:
                         # Only show the legend if we have questions
                         st.markdown("""
@@ -111,7 +129,6 @@ def display_questions():
                                 
                                 **Context:** {question.get('context', '')}
                                 """)
-
             else:
                 st.error("""
                 ### Something Went Wrong
@@ -144,6 +161,11 @@ with st.sidebar:
             st.session_state.user = None
             st.session_state.authentication_status = None
             st.rerun()
+
+# Check if user is logged in
+if 'user' not in st.session_state or not st.session_state.user:
+    st.warning("Please log in to view this page.")
+    st.stop()
 
 # Display the questions
 display_questions() 

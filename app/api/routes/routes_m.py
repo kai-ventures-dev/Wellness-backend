@@ -261,66 +261,6 @@ async def upload_files():
             response_data["analysis"] = analysis_result
             response_data["message"] = "Files processed successfully with medical data analysis"
 
-            # Generate questions from the combined text
-            system_prompt = """You are an expert medical assistant helping patients prepare questions for their healthcare visits. 
-            Generate questions from the PATIENT'S PERSPECTIVE based on their medical records. The questions should help patients 
-            better understand their condition and get the most out of their healthcare visit.
-
-            Important Guidelines:
-            1. Write questions in FIRST PERSON (using "I", "my", "me") from the patient's perspective
-            2. Focus on helping patients understand their:
-               - Test results and what they mean
-               - Symptoms and conditions
-               - Medications and side effects
-               - Treatment plans and follow-ups
-               - Lifestyle changes and recommendations
-            3. Make questions clear and easy to understand
-            4. Avoid medical jargon or explain it when necessary
-            5. Context must explain the specific finding or observation that prompted the question
-
-            Examples of good context formatting:
-            ❌ "Based on your recent visit"
-            ✅ "Recent visit reported ongoing headaches and high blood pressure readings of 140/90 mmHg"
-            ❌ "Due to medication changes"
-            ✅ "New prescription for lisinopril 10mg daily was added to manage blood pressure"
-            ❌ "For follow-up care"
-            ✅ "Previous visit recommended follow-up imaging for the lung nodule found on chest X-ray"
-
-            Format the response as a JSON object with:
-            {
-                "questions": [
-                    {
-                        "question": "Clear, first-person question from patient's perspective",
-                        "category": "Lab Results/Symptoms/Medications/Treatment Follow-up",
-                        "context": "Specific medical finding, observation, or recommendation that prompted this question",
-                        "priority": "High/Medium/Low based on medical significance"
-                    }
-                ]
-            }"""
-
-            # Get questions from GPT
-            questions_response = client.chat.completions.create(
-                model="gpt-4o-mini",
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": f"Generate personalized questions based on these medical records:\n\n{merged_text}"}
-                ],
-                response_format={"type": "json_object"},
-                temperature=0.7
-            )
-            
-            questions_data = json.loads(questions_response.choices[0].message.content)
-            
-            # Store questions in Firestore
-            questions_doc = {
-                'questions': questions_data['questions'],
-                'generatedAt': firestore.SERVER_TIMESTAMP,
-                'sourceDocuments': medical_files
-            }
-            
-            # Store in a separate questions collection
-            db.collection('users').document(user_id).collection('generatedQuestions').add(questions_doc)
-
         else:
             response_data["message"] = "No medical data found in the uploaded files"
             response_data["analysis"] = {
@@ -427,4 +367,253 @@ def get_lab_results(user_id):
         return jsonify({
             'status': 'error',
             'error': f'Error fetching lab results: {str(e)}'
+        }), 500
+
+@routes_blueprint.route('/recommendations', methods=['POST'])
+def get_recommendations():
+    try:
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        # Verify Firebase token
+        token = authorization.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+        except Exception as e:
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
+
+        # Get abnormal tests from request body
+        abnormal_tests = request.json.get('abnormal_tests', [])
+        if not abnormal_tests:
+            return jsonify({'error': 'No abnormal tests provided'}), 400
+
+        # Create prompt for GPT with all abnormal tests
+        system_prompt = """You are a healthcare expert providing recommendations for improving test results. 
+        For each test result that is outside normal range, provide specific, actionable recommendations.
+        
+        Format your response for each test exactly as follows:
+        
+        ===TEST NAME: [Test Name]===
+        STATUS: [HIGH/LOW]
+        TIMELINE: [Expected timeline for improvement]
+        
+        RECOMMENDATIONS:
+        Physical Activity:
+        - [specific exercise recommendation]
+        - [another exercise recommendation if applicable]
+        
+        Dietary Behaviors:
+        - [specific dietary recommendation]
+        - [another dietary recommendation if applicable]
+        
+        Lifestyle Factors:
+        - [specific lifestyle recommendation]
+        - [another lifestyle recommendation if applicable]
+        
+        ===END TEST==="""
+
+        # Format tests info
+        tests_info = []
+        for test in abnormal_tests:
+            tests_info.append(f"""
+            Test Name: {test['name']}
+            Current Value: {test['current']} {test.get('units', '')}
+            Normal Range: {test['range']}
+            Status: {test['status']}""")
+
+        user_prompt = f"""Analyze and provide recommendations for the following test results:
+        {'\n---\n'.join(tests_info)}
+        
+        Provide specific, actionable recommendations for each test following the exact format specified."""
+
+        # Get response from GPT
+        response = client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ],
+            temperature=0.7
+        )
+        
+        response_text = response.choices[0].message.content
+        
+        # Process response
+        test_sections = response_text.split('===TEST NAME:')
+        recommendations_dict = {}
+        
+        for section in test_sections[1:]:
+            try:
+                test_name = section.split('===')[0].strip()
+                matching_test = next((test for test in abnormal_tests 
+                                   if test['name'].lower() in test_name.lower()), None)
+                
+                if matching_test:
+                    result = {
+                        "status": matching_test['status'],
+                        "actions": [],
+                        "timeline": "2-4 weeks for noticeable improvement",
+                        "current": matching_test['current'],
+                        "target_range": matching_test['range']
+                    }
+                    
+                    if 'TIMELINE:' in section:
+                        timeline = section.split('TIMELINE:')[1].split('\n')[0].strip()
+                        result['timeline'] = timeline
+                    
+                    categories = ['Physical Activity:', 'Dietary Behaviors:', 'Lifestyle Factors:']
+                    current_category = None
+                    
+                    for line in section.split('\n'):
+                        line = line.strip()
+                        if line in categories:
+                            current_category = line[:-1]
+                        elif line.startswith('-') and current_category:
+                            action = line[1:].strip()
+                            if action:
+                                result['actions'].append({
+                                    "category": current_category,
+                                    "action": action,
+                                    "impact": "Helps improve test values"
+                                })
+                    
+                    recommendations_dict[matching_test['name']] = result
+            
+            except Exception as section_error:
+                logger.error(f"Error processing section: {str(section_error)}")
+                continue
+        
+        return jsonify({
+            'status': 'success',
+            'data': recommendations_dict
+        }), 200
+
+    except Exception as e:
+        logger.error(f"Error getting recommendations: {str(e)}")
+        return jsonify({
+            'status': 'error',
+            'error': str(e)
+        }), 500
+
+@routes_blueprint.route('/generate-questions/<user_id>', methods=['GET'])
+def generate_questions(user_id):
+    try:
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        # Verify Firebase token
+        token = authorization.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+            if decoded_token['uid'] != user_id:
+                return jsonify({'error': 'User ID mismatch'}), 403
+        except Exception as e:
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
+
+        # Get all documents from Firestore
+        docs = db.collection('users').document(user_id).collection('documents')\
+            .order_by('uploadDate', direction=firestore.Query.DESCENDING).stream()
+        
+        all_medical_texts = []
+        doc_ids = []
+        
+        for doc in docs:
+            doc_data = doc.to_dict()
+            extracted_text = doc_data.get('extractedText', '')
+            if extracted_text:
+                all_medical_texts.append(extracted_text)
+                doc_ids.append(doc.id)
+
+        if not all_medical_texts:
+            return jsonify({
+                'status': 'success',
+                'data': {
+                    'questions': [],
+                    'message': 'No medical documents found'
+                }
+            }), 200
+
+        # Combine all medical texts with document separators
+        combined_medical_text = "\n\n=== Next Document ===\n\n".join(all_medical_texts)
+
+        # System prompt for GPT
+        system_prompt = """You are an expert medical assistant helping patients prepare questions for their healthcare visits. 
+        Generate questions from the PATIENT'S PERSPECTIVE based on their medical records. The questions should help patients 
+        better understand their condition and get the most out of their healthcare visit.
+
+        Important Guidelines:
+        1. Write questions in FIRST PERSON (using "I", "my", "me") from the patient's perspective
+        2. Focus on helping patients understand their:
+           - Test results and what they mean
+           - Symptoms and conditions
+           - Medications and side effects
+           - Treatment plans and follow-ups
+           - Lifestyle changes and recommendations
+        3. Make questions clear and easy to understand
+        4. Avoid medical jargon or explain it when necessary
+        5. Context must explain the specific finding or observation that prompted the question
+
+        Examples of good context formatting:
+        ❌ "Based on your recent visit"
+        ✅ "Recent visit reported ongoing headaches and high blood pressure readings of 140/90 mmHg"
+        ❌ "Due to medication changes"
+        ✅ "New prescription for lisinopril 10mg daily was added to manage blood pressure"
+        ❌ "For follow-up care"
+        ✅ "Previous visit recommended follow-up imaging for the lung nodule found on chest X-ray"
+
+        Format the response as a JSON object with:
+        {
+            "questions": [
+                {
+                    "question": "Clear, first-person question from patient's perspective",
+                    "category": "Lab Results/Symptoms/Medications/Treatment Follow-up",
+                    "context": "Specific medical finding, observation, or recommendation that prompted this question",
+                    "priority": "High/Medium/Low based on medical significance"
+                }
+            ]
+        }"""
+
+        # Get questions from GPT
+        questions_response = client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": f"Generate personalized questions based on these medical records:\n\n{combined_medical_text}"}
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.7
+        )
+        
+        questions_data = json.loads(questions_response.choices[0].message.content)
+        
+        # Store questions in Firestore with reference to all source documents
+        questions_doc = {
+            'questions': questions_data['questions'],
+            'generatedAt': firestore.SERVER_TIMESTAMP,
+            'sourceDocuments': doc_ids,  # Store references to all source documents
+            'sourceText': combined_medical_text
+        }
+        
+        # Store in a separate questions collection
+        doc_ref = db.collection('users').document(user_id).collection('generatedQuestions').document()
+        doc_ref.set(questions_doc)
+        
+        return jsonify({
+            'status': 'success',
+            'data': {
+                'questions': questions_data['questions'],
+                'questionId': doc_ref.id,
+                'sourceDocuments': doc_ids
+            }
+        }), 200
+
+    except Exception as e:
+        logger.error(f"Error generating questions: {str(e)}")
+        return jsonify({
+            'status': 'error',
+            'error': str(e)
         }), 500

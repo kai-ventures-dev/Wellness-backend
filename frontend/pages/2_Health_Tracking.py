@@ -1,5 +1,6 @@
 import streamlit as st
 from datetime import datetime, timedelta
+import time
 import firebase_admin
 from firebase_admin import auth, firestore
 import logging
@@ -162,6 +163,7 @@ with track_tab:
                     user_id = st.session_state.user_id
                     db.collection('users').document(user_id).collection('health_actions').add(action_data)
                     st.success("Action tracked successfully!")
+                    time.sleep(2)
                     st.rerun()
                 else:
                     st.error("User ID not found. Please log in again.")

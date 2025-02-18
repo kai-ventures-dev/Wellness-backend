@@ -8,6 +8,7 @@ from firebase_admin import firestore, auth
 import os
 from openai import OpenAI
 from datetime import datetime
+import requests
 
 # API Configuration
 API_URL = "http://localhost:8080"  # Flask backend URL
@@ -15,215 +16,47 @@ API_URL = "http://localhost:8080"  # Flask backend URL
 # Initialize OpenAI client
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
-def get_improvement_recommendations(test_name, current_value, reference_range):
-    """Get recommended actions for improving a test value using GPT"""
+@st.cache_data(ttl=3600, show_spinner=False)  # Cache for 1 hour
+def fetch_lab_results(user_id, token):
+    """Fetch and cache lab results from API"""
     try:
-        range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', reference_range)
-        if range_match:
-            # Try to convert current value to float, skip if not possible
-            try:
-                current = float(current_value.split()[0])
-            except (ValueError, TypeError):
-                logger.warning(f"Could not convert value '{current_value}' to float for test {test_name}")
-                return None
+        headers = {
+            'Authorization': f'Bearer {token}'
+        }
+        response = requests.get(
+            f"{API_URL}/api/lab-results/{user_id}",
+            headers=headers
+        )
+        if response.status_code == 200:
+            return response.json()
+        return None
+    except Exception as e:
+        logger.error(f"Error fetching lab results: {str(e)}")
+        return None
 
-            min_val = float(range_match.group(1))
-            max_val = float(range_match.group(2))
-            
-            if current > max_val:
-                status = 'HIGH'
-            elif current < min_val:
-                status = 'LOW'
-            else:
-                return None
-
-            # Create prompt for GPT
-            system_prompt = """You are a healthcare expert providing recommendations for improving test results. 
-            For the given test result that is outside normal range, provide specific, actionable recommendations.
-            Include dietary changes, lifestyle modifications, and physical activities that can help improve the test value."""
-
-            user_prompt = f"""Analyze and provide recommendations for:
-            Test Name: {test_name}
-            Current Value: {current}
-            Normal Range: {min_val}-{max_val}
-            Status: {status} (outside normal range)
-            
-            Provide specific recommendations to help bring this value back to normal range.
-            Format your response to include:
-            1. Status (HIGH/LOW)
-            2. List of actions with their categories (Physical Activity/Dietary Behaviors/Lifestyle Factors)
-            3. Expected timeline for improvement"""
-
-            try:
-                # Get response from GPT
-                response = client.chat.completions.create(
-                    model="gpt-4",  # Using GPT-4 for better medical knowledge
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt}
-                    ],
-                    temperature=0.7
-                )
-
-                # Parse the response text into structured format
-                response_text = response.choices[0].message.content
-                
-                # Convert the response text into our expected structure
-                result = {
-                    "status": status,
-                    "actions": [],
-                    "timeline": "2-4 weeks for noticeable improvement"  # Default timeline
-                }
-                
-                # Parse the response text to extract actions and timeline
-                lines = response_text.split('\n')
-                current_category = None
-                for line in lines:
-                    line = line.strip()
-                    if 'timeline' in line.lower():
-                        result['timeline'] = line.split(':', 1)[1].strip() if ':' in line else line
-                    elif line.endswith(':'):
-                        current_category = line[:-1].strip()
-                    elif line.startswith('-') and current_category:
-                        action = line[1:].strip()
-                        if action:
-                            result['actions'].append({
-                                "category": current_category,
-                                "action": action,
-                                "impact": "Helps improve test values"  # Default impact
-                            })
-                
-                # Add the current value and target range
-                result['current'] = current
-                result['target_range'] = f"{min_val}-{max_val}"
-                
-                return result
-            except Exception as api_error:
-                logger.error(f"GPT API error: {str(api_error)}")
-                return None
-
-    except (ValueError, AttributeError) as e:
-        logger.error(f"Error getting recommendations: {str(e)}")
-    return None
-
-def get_batch_improvement_recommendations(abnormal_tests):
-    """Get recommended actions for multiple abnormal test values using a single GPT call"""
+@st.cache_data(ttl=3600, show_spinner=False)  # Cache for 1 hour
+def fetch_recommendations(abnormal_tests, token):
+    """Fetch and cache recommendations from API"""
     try:
-        # Create prompt for GPT with all abnormal tests
-        system_prompt = """You are a healthcare expert providing recommendations for improving test results. 
-        For each test result that is outside normal range, provide specific, actionable recommendations.
-        
-        Format your response for each test exactly as follows:
-        
-        ===TEST NAME: [Test Name]===
-        STATUS: [HIGH/LOW]
-        TIMELINE: [Expected timeline for improvement]
-        
-        RECOMMENDATIONS:
-        Physical Activity:
-        - [specific exercise recommendation]
-        - [another exercise recommendation if applicable]
-        
-        Dietary Behaviors:
-        - [specific dietary recommendation]
-        - [another dietary recommendation if applicable]
-        
-        Lifestyle Factors:
-        - [specific lifestyle recommendation]
-        - [another lifestyle recommendation if applicable]
-        
-        ===END TEST==="""
-
-        # Format all abnormal tests in the user prompt
-        tests_info = []
-        for test in abnormal_tests:
-            tests_info.append(f"""
-            Test Name: {test['name']}
-            Current Value: {test['current']} {test.get('units', '')}
-            Normal Range: {test['range']}
-            Status: {test['status']}""")
-
-        user_prompt = f"""Analyze and provide recommendations for the following test results:
-        {'\n---\n'.join(tests_info)}
-        
-        Provide specific, actionable recommendations for each test following the exact format specified."""
-
-        try:
-            # Get response from GPT
-            response = client.chat.completions.create(
-                model="gpt-4",
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt}
-                ],
-                temperature=0.7
-            )
-
-            # Parse the response text
-            response_text = response.choices[0].message.content
-            
-            # Split response by test sections
-            test_sections = response_text.split('===TEST NAME:')
-            
-            # Process each test section
-            recommendations_dict = {}
-            for section in test_sections[1:]:  # Skip the first empty split
-                try:
-                    # Extract test name
-                    test_name = section.split('===')[0].strip()
-                    
-                    # Find matching test info
-                    matching_test = next((test for test in abnormal_tests 
-                                       if test['name'].lower() in test_name.lower()), None)
-                    
-                    if matching_test:
-                        # Initialize result structure
-                        result = {
-                            "status": matching_test['status'],
-                            "actions": [],
-                            "timeline": "2-4 weeks for noticeable improvement",  # Default timeline
-                            "current": matching_test['current'],
-                            "target_range": matching_test['range']
-                        }
-                        
-                        # Extract timeline
-                        if 'TIMELINE:' in section:
-                            timeline = section.split('TIMELINE:')[1].split('\n')[0].strip()
-                            result['timeline'] = timeline
-                        
-                        # Process recommendations by category
-                        categories = ['Physical Activity:', 'Dietary Behaviors:', 'Lifestyle Factors:']
-                        current_category = None
-                        
-                        for line in section.split('\n'):
-                            line = line.strip()
-                            
-                            if line in categories:
-                                current_category = line[:-1]  # Remove the colon
-                            elif line.startswith('-') and current_category:
-                                action = line[1:].strip()
-                                if action:
-                                    result['actions'].append({
-                                        "category": current_category,
-                                        "action": action,
-                                        "impact": "Helps improve test values"  # Default impact
-                                    })
-                        
-                        recommendations_dict[matching_test['name']] = result
-                
-                except Exception as section_error:
-                    logger.error(f"Error processing section: {str(section_error)}")
-                    continue
-            
-            return recommendations_dict
-
-        except Exception as api_error:
-            logger.error(f"GPT API error: {str(api_error)}")
-            return {}
-
+        headers = {
+            'Authorization': f'Bearer {token}',
+            'Content-Type': 'application/json'
+        }
+        response = requests.post(
+            f"{API_URL}/api/recommendations",
+            headers=headers,
+            json={'abnormal_tests': abnormal_tests}
+        )
+        if response.status_code == 200:
+            return response.json()['data']
+        return {}
     except Exception as e:
         logger.error(f"Error getting batch recommendations: {str(e)}")
         return {}
+
+def get_batch_improvement_recommendations(abnormal_tests):
+    """Get recommended actions for multiple abnormal test values using API"""
+    return fetch_recommendations(abnormal_tests, st.session_state.id_token)
 
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
@@ -293,33 +126,36 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
     user_id = st.session_state.user_id
     
     try:
-        # Add timing measurement
-        start_time = datetime.now()
-        
+        # Move refresh button to main content
+        col1, col2 = st.columns([6, 1])
+        with col2:
+            if st.button("Refresh"):
+                # Clear both caches to force a refresh
+                fetch_lab_results.clear()
+                fetch_recommendations.clear()
+                st.rerun()
+
         # Show loading spinner when initially loading
         with st.spinner("Loading your health metrics..."):
-            # Fetch lab results from Firestore
-            logger.info(f"Fetching lab results for user: {user_id}")
-            lab_results_ref = db.collection('users').document(user_id).collection('labResults').stream()
-            end_time = datetime.now()
-            logger.info(f"Time to fetch data: {end_time - start_time}")
+            start_time = datetime.now()
             
-            lab_results = []
-            test_data = []
+            # Use cached function to fetch data
+            api_data = fetch_lab_results(
+                st.session_state.user_id,
+                st.session_state.id_token
+            )
             
-            # Process the fetched data
-            process_start = datetime.now()
-            for doc in lab_results_ref:
-                lab_data = doc.to_dict()
-                if lab_data:
-                    if 'testResults' in lab_data and lab_data['testResults']:
-                        test_data.extend(lab_data['testResults'])
-                    elif 'extractedText' in lab_data:
-                        lab_results.append(lab_data)
-            process_end = datetime.now()
-            logger.info(f"Time to process data: {process_end - process_start}")
+            if api_data:
+                test_data = api_data['data'].get('testResults', [])
+                lab_results = []  # Keep this for compatibility
+            else:
+                st.error("Failed to fetch lab results")
+                st.stop()
 
-        logger.info(f"Found {len(test_data)} test results and {len(lab_results)} lab documents")
+            end_time = datetime.now()
+            logger.info(f"Time to fetch/load data: {end_time - start_time}")
+
+        logger.info(f"Found {len(test_data)} test results")
         
         if not test_data and not lab_results:
             st.info("No lab results available. Please upload medical documents to view analytics.")
@@ -524,7 +360,7 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
                         continue
 
                 # Create tabs for different analysis views
-                summary_tab, details_tab, trends_tab = st.tabs(["📊 Summary", "📋 Detailed Analysis", "📈 Trends"])
+                summary_tab, trends_tab = st.tabs(["📊 Summary", "📈 Trends"])
                 
                 with summary_tab:
                     st.markdown("### Overall Health Summary")
@@ -576,24 +412,6 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
                     with col3:
                         st.metric("Normal Values", normal_count, delta=None, 
                                 delta_color="normal")
-                
-                with details_tab:
-                    st.markdown("### Detailed Test Analysis")
-                    for test_name, analysis in fallback_analysis.get('test_analysis', {}).items():
-                        with st.expander(f"📊 {test_name}"):
-                            status_color = {
-                                'HIGH': '🔴 High',
-                                'LOW': '🔴 Low',
-                                'NORMAL': '🟢 Normal'
-                            }.get(analysis.get('status'), '⚪ Unknown')
-                            
-                            st.markdown(f"**Status:** {status_color}")
-                            st.markdown(f"**Analysis:** {analysis.get('analysis', 'No analysis available')}")
-                            
-                            if analysis.get('recommendations'):
-                                st.markdown("**Recommendations:**")
-                                for rec in analysis['recommendations']:
-                                    st.markdown(f"- {rec}")
                 
                 with trends_tab:
                     st.markdown("### Health Trends")
@@ -651,7 +469,8 @@ if test_data:
     
     if abnormal_tests:
         # Get recommendations for all abnormal tests in one call
-        recommendations_dict = get_batch_improvement_recommendations(abnormal_tests)
+        with st.spinner("Generating new recommendations..."):
+            recommendations_dict = get_batch_improvement_recommendations(abnormal_tests)
         
         # Display recommendations
         for test_info in abnormal_tests:

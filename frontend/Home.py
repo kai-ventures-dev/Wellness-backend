@@ -96,8 +96,6 @@ def validate_name(name):
         return False, "This field is required"
     if len(name) < 2:
         return False, "Name must be at least 2 characters long"
-    if not name.replace(" ", "").isalpha():
-        return False, "Name should only contain letters"
     return True, "Valid name"
 
 def signup():
@@ -213,7 +211,8 @@ def logout():
     st.session_state.user = None
     st.session_state.authentication_status = None
     st.session_state.user_info = None
-    st.rerun()
+    st.session_state.show_login = True
+    # st.rerun()
 
 def show_verification_status():
     """Show verification status and options"""
