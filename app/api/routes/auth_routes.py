@@ -31,7 +31,6 @@ auth_instance = firebase.auth()
 def signup():
     try:
         data = request.get_json()
-        
         # Validate required fields
         required_fields = ['email', 'password', 'firstName', 'lastName']
         if not all(field in data for field in required_fields):
