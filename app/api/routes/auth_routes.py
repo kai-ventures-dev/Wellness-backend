@@ -195,6 +195,7 @@ def resend_verification():
 
 @auth_blueprint.route('/login', methods=['POST'])
 def login():
+    logger.info("Login function called")
     try:
         data = request.get_json()
         
@@ -206,11 +207,14 @@ def login():
             }), 400
             
         try:
+            logger.info(f"Login attempt for email: {data.get('email')}") 
             # Sign in with email and password
             user = auth_instance.sign_in_with_email_and_password(
                 data['email'],
                 data['password']
             )
+
+            logger.info(f"Firebase authentication successful for user: {user['localId']}")
             
             # Get user info from Firestore
             user_doc = db.collection('users').document(user['localId']).get()
