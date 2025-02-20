@@ -1,14 +1,10 @@
 import logging
-from typing import Optional
-from fastapi import APIRouter, HTTPException, Header
 from app.core.firebase import firebase_handler
 from app.core.file_processor import generate_unique_filename
 from app.utils.ocr_processor.ocr_processor_m import process_file
 from app.utils.lab_analyzer.lab_analyzer_m import lab_analyzer
 import os
 from .helper_functions import has_medical_data
-from pydantic import BaseModel
-from datetime import datetime
 from openai import OpenAI
 from firebase_admin import auth, firestore
 from flask import Blueprint, request, jsonify
@@ -22,67 +18,7 @@ logger = logging.getLogger(__name__)
 # Initialize OpenAI client
 client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
 
-router = APIRouter()
 db = firestore.client()
-
-class UserAction(BaseModel):
-    action_type: str  # e.g., "exercise", "steps", "sleep", "diet"
-    value: float  # e.g., number of steps, hours of sleep
-    unit: str  # e.g., "steps", "hours", "minutes"
-    timestamp: datetime
-    details: Optional[dict] = None  # Additional details about the action
-
-async def verify_firebase_token(authorization: str = Header(None)) -> dict:
-    """Verify Firebase ID token from Authorization header"""
-    if not authorization or not authorization.startswith('Bearer '):
-        raise HTTPException(status_code=401, detail="No valid authorization token provided")
-    
-    try:
-        token = authorization.split(' ')[1]
-        # Verify the ID token
-        decoded_token = auth.verify_id_token(token)
-        return decoded_token
-    except Exception as e:
-        raise HTTPException(status_code=401, detail=f"Invalid token: {str(e)}")
-
-async def analyze_action_impact(user_id: str, action: UserAction, medical_data: dict) -> dict:
-    """Analyze the potential impact of user actions on their health metrics using GPT-4."""
-    try:
-        # Prepare the prompt for GPT
-        system_prompt = """You are a healthcare expert. Based on the specific action value and current medical data:
-        1. Identify specific metrics that will be most impacted
-        2. Provide a clear, quantifiable improvement prediction
-        3. Response format should look like this: "Your {action_value} {unit} will help improve {specific_metric} by {quantifiable_amount}."
-        """
-        
-        user_prompt = f"""
-        Current Action: {action.action_type} - {action.value} {action.unit}
-        Current Medical Stats: {medical_data}
-        
-        Example Response: "Your 8000 steps will help reduce blood pressure by 2-3 mmHg."
-        Your response for this specific case:"""
-
-        response = client.chat.completions.create(
-            model="gpt-4",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt}
-            ],
-            max_tokens=40,
-            temperature=0.5
-        )
-        
-        analysis = response.choices[0].message.content.strip()
-        
-        return {
-            "action": action.dict(),
-            "analysis": analysis,
-            "timestamp": datetime.now().isoformat()
-        }
-        
-    except Exception as e:
-        logger.error(f"Error in action impact analysis: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Analysis failed: {str(e)}")
 
 routes_blueprint = Blueprint('routes', __name__)
 
@@ -279,37 +215,6 @@ async def upload_files():
     except Exception as e:
         logger.error(f"Error in upload_files: {str(e)}")
         return jsonify({"error": str(e)}), 500
-
-@routes_blueprint.route('/files/<user_id>', methods=['GET'])
-def list_files(user_id):
-    try:
-        # Get authorization header
-        authorization = request.headers.get('Authorization')
-        if not authorization or not authorization.startswith('Bearer '):
-            return jsonify({'error': 'No valid authorization header'}), 401
-
-        # Verify Firebase token
-        token = authorization.split(' ')[1]
-        try:
-            decoded_token = auth.verify_id_token(token)
-            if decoded_token['uid'] != user_id:
-                return jsonify({'error': 'User ID mismatch'}), 403
-        except Exception as e:
-            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
-
-        # Get documents from Firestore
-        docs = db.collection('users').document(user_id).collection('documents').stream()
-        
-        files = []
-        for doc in docs:
-            doc_data = doc.to_dict()
-            doc_data['id'] = doc.id
-            files.append(doc_data)
-
-        return jsonify({'files': files}), 200
-
-    except Exception as e:
-        return jsonify({'error': f'Error listing files: {str(e)}'}), 500
 
 @routes_blueprint.route('/lab-results/<user_id>', methods=['GET'])
 def get_lab_results(user_id):

@@ -2,7 +2,6 @@ import shutil
 from pathlib import Path
 from datetime import datetime
 from fastapi import UploadFile
-from ..config import TEMP_DIR
 from ..utils.user import get_or_create_user_folder
 
 def save_temp_file(upload_file: UploadFile, filename: str, user_id: str = None) -> tuple[str, Path]:

@@ -5,7 +5,6 @@ from typing import Dict
 import logging
 from openai import OpenAI
 import pytesseract
-import os
 
 logger = logging.getLogger(__name__)
 

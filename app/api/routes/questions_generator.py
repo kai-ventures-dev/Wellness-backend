@@ -1,7 +1,6 @@
 from flask import Blueprint, jsonify, request
 import logging
 from firebase_admin import firestore
-import json
 from openai import OpenAI
 import os
 

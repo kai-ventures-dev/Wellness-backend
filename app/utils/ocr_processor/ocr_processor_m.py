@@ -2,7 +2,6 @@ import io
 import logging
 from pathlib import Path
 import time
-import os
 from .files_proecssing import process_pdf, process_docx, process_image, process_text
 
 # Set up logging

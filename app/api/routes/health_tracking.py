@@ -1,8 +1,6 @@
 from flask import Blueprint, request, jsonify
 from firebase_admin import auth, firestore
 import logging
-from datetime import datetime, timedelta
-from ..services.gpt_analysis import analyze_health_data
 import re
 
 # Initialize logger

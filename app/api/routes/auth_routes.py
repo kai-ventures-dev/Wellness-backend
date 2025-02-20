@@ -5,6 +5,7 @@ from datetime import datetime
 import logging
 import os
 from firebase_admin import auth
+from app.config import FIREBASE_CONFIG
 
 auth_blueprint = Blueprint('auth', __name__)
 logger = logging.getLogger(__name__)
@@ -12,19 +13,8 @@ logger = logging.getLogger(__name__)
 # Initialize Firestore
 db = firestore.client()
 
-# Firebase Configuration
-firebase_config = {
-    "apiKey": os.getenv("FIREBASE_API_KEY"),
-    "authDomain": os.getenv("FIREBASE_AUTH_DOMAIN"),
-    "databaseURL": os.getenv("FIREBASE_DATABASE_URL"),
-    "projectId": os.getenv("FIREBASE_PROJECT_ID"),
-    "storageBucket": os.getenv("FIREBASE_STORAGE_BUCKET"),
-    "messagingSenderId": os.getenv("FIREBASE_MESSAGING_SENDER_ID"),
-    "appId": os.getenv("FIREBASE_APP_ID")
-}
-
 # Initialize Firebase Authentication
-firebase = pyrebase.initialize_app(firebase_config)
+firebase = pyrebase.initialize_app(FIREBASE_CONFIG)
 auth_instance = firebase.auth()
 
 @auth_blueprint.route('/signup/initiate', methods=['POST'])
