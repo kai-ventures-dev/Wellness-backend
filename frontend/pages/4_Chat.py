@@ -45,6 +45,7 @@ def send_message(user_id, message, token):
             }
         )
         if response.status_code == 200:
+            print(response.json().get('data', {}).get('response'))
             return response.json().get('data', {}).get('response')
         return None
     except Exception as e:
@@ -239,6 +240,6 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
                 """, unsafe_allow_html=True)
 
                 fetch_chat_history.clear()
-                st.rerun()
+                # st.rerun()
             else:
                 st.error("Failed to get response. Please try again.")
