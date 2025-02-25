@@ -238,7 +238,6 @@ def main():
 
     if st.session_state.authentication_status:
         with st.sidebar:
-            st.sidebar.markdown("---")
             if st.sidebar.button("Logout"):
                 logout()
 

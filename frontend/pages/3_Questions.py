@@ -28,6 +28,13 @@ def fetch_questions(user_id, token):
     except Exception as e:
         logger.error(f"Error fetching questions: {str(e)}")
         return None
+    
+# Check if user is logged in
+if 'user' not in st.session_state or not st.session_state.user:
+    st.warning("Please log in to view this page.")
+    if st.button("Go to Login"):
+        st.switch_page("Home.py")
+    st.stop()
 
 st.set_page_config(page_title="Generated Questions", page_icon="❓", layout="wide")
 # Add custom CSS to move the logo above the navigation
@@ -160,12 +167,9 @@ with st.sidebar:
         if st.button("Logout"):
             st.session_state.user = None
             st.session_state.authentication_status = None
-            st.rerun()
+            st.session_state.user_info = None
+            st.switch_page("Home.py")
 
-# Check if user is logged in
-if 'user' not in st.session_state or not st.session_state.user:
-    st.warning("Please log in to view this page.")
-    st.stop()
 
 # Display the questions
 display_questions() 

@@ -1,0 +1,244 @@
+import streamlit as st
+import requests
+import logging
+from datetime import datetime
+import os
+import time
+
+# API Configuration
+API_URL = "http://localhost:8080"  # Flask backend URL
+
+# Initialize logger
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+@st.cache_data(ttl=3600, show_spinner=False)  # Cache for 1 hour
+def fetch_chat_history(user_id, token):
+    """Fetch and cache chat history from API"""
+    try:
+        headers = {
+            'Authorization': f'Bearer {token}'
+        }
+        response = requests.get(
+            f"{API_URL}/api/chat/chat-history/{user_id}",
+            headers=headers
+        )
+        if response.status_code == 200:
+            return response.json().get('data', {}).get('history', [])
+        return []
+    except Exception as e:
+        logger.error(f"Error fetching chat history: {str(e)}")
+        return []
+
+def send_message(user_id, message, token):
+    """Send message to chat API"""
+    try:
+        headers = {
+            'Authorization': f'Bearer {token}',
+            'Content-Type': 'application/json'
+        }
+        response = requests.post(
+            f"{API_URL}/api/chat/chat/{user_id}",
+            headers=headers,
+            json={
+                'message': message
+            }
+        )
+        if response.status_code == 200:
+            return response.json().get('data', {}).get('response')
+        return None
+    except Exception as e:
+        logger.error(f"Error sending message: {str(e)}")
+        return None
+    
+
+def clear_chat_history(user_id, token):
+    """Clear chat history via API"""
+    try:
+        headers = {
+            'Authorization': f'Bearer {token}'
+        }
+        response = requests.delete(
+            f"{API_URL}/api/chat/chat-clear/{user_id}",
+            headers=headers
+        )
+        return response.status_code == 200, response.json().get('message', '')
+    except Exception as e:
+        logger.error(f"Error clearing chat history: {str(e)}")
+        return False, str(e)
+    
+# Check if user is logged in
+if 'user' not in st.session_state or not st.session_state.user:
+    st.warning("Please log in to view this page.")
+    if st.button("Go to Login"):
+        st.switch_page("Home.py")
+    st.stop()
+
+st.set_page_config(page_title="Health Assistant Chat", page_icon="💬", layout="wide")
+
+# Add custom CSS for sidebar logo and minimal styling
+st.markdown("""
+    <style>
+        [data-testid="stSidebarNav"] {
+            background-image: url("https://i.postimg.cc/VkMyDfMN/WELLNES-LOGO.png");
+            background-repeat: no-repeat;
+            background-position: 20px 20px;
+            background-size: 150px;
+            padding-top: 50px;
+        }
+        [data-testid="stSidebarNav"]::before {
+            content: "";
+            margin-left: 20px;
+            margin-top: 10px;
+            position: relative;
+            top: 50px;
+        }
+        [data-testid="stSidebarUserContent"] {
+            margin-top: 10px;
+        }
+
+        /* Hide streamlit branding */
+        #MainMenu, footer {
+            visibility: hidden;
+        }
+
+        /* Basic chat message styling */
+        .chat-message {
+            padding: 1rem;
+            border-radius: 0.5rem;
+            margin-bottom: 1rem;
+            max-width: 85%;
+        }
+        .user-message {
+            background-color: #e3f2fd;
+            margin-left: auto;
+        }
+        .assistant-message {
+            background-color: #ffffff;
+            margin-right: auto;
+            border-left: 4px solid #0d6efd;
+        }
+        .message-timestamp {
+            font-size: 0.75rem;
+            color: #6c757d;
+            margin-top: 0.5rem;
+            text-align: right;
+        }
+    </style>
+    """, unsafe_allow_html=True)
+
+    
+# Add logout button to sidebar
+with st.sidebar:
+    if st.session_state.authentication_status:
+        if st.button("Logout"):
+            st.session_state.user = None
+            st.session_state.authentication_status = None
+            st.session_state.user_info = None
+            st.switch_page("Home.py")
+
+# Header section with title and buttons
+st.title("💬 Health Assistant Chat")
+
+# Create a cleaner button layout
+col1, col2, col3 = st.columns([4, 1, 1])
+with col2:
+    if st.button("🔄 Refresh", type="primary", use_container_width=True):
+        fetch_chat_history.clear()
+        st.rerun()
+with col3:
+    if st.button("🗑️ Clear", type="secondary", use_container_width=True):
+        with st.spinner("Clearing chat history..."):
+            success, message = clear_chat_history(st.session_state.user_id, st.session_state.id_token)
+            if success:
+                if 'chat_messages' in st.session_state:
+                    st.session_state.chat_messages = []
+                fetch_chat_history.clear()
+                st.success("Chat history cleared!")
+                time.sleep(1)
+                st.rerun()
+            else:
+                st.error(f"Failed to clear chat history: {message}")
+
+# Initialize chat history in session state if not exists
+if 'chat_messages' not in st.session_state:
+    st.session_state.chat_messages = []
+
+if 'authentication_status' in st.session_state and st.session_state.authentication_status:
+    try:
+        # Show loading spinner when initially loading
+        with st.spinner("Loading chat history..."):
+            chat_history = fetch_chat_history(
+                st.session_state.user_id,
+                st.session_state.id_token
+            )
+            
+            if chat_history:
+                st.session_state.chat_messages = chat_history
+
+        # Display chat messages
+        for message in st.session_state.chat_messages:
+            if message.get('userMessage'):
+                st.markdown(f"""
+                <div class="chat-message user-message">
+                    <div class="message-content">{message['userMessage']}</div>
+                    <div class="message-timestamp">{message.get('timestamp', 'Just now')}</div>
+                </div>
+                """, unsafe_allow_html=True)
+            
+            if message.get('assistantResponse'):
+                st.markdown(f"""
+                <div class="chat-message assistant-message">
+                    <div class="message-content">{message['assistantResponse']}</div>
+                    <div class="message-timestamp">{message.get('timestamp', 'Just now')}</div>
+                </div>
+                """, unsafe_allow_html=True)
+        
+    except Exception as e:
+        logger.error(f"Error in chat interface: {str(e)}")
+        st.error("An error occurred. Please try again later.")
+else:
+    st.warning("Please log in to use the chat feature.")
+
+# Chat input
+if 'authentication_status' in st.session_state and st.session_state.authentication_status:
+    message = st.chat_input("Type your health-related question here...")
+    if message:
+        # Show user message immediately
+        st.markdown(f"""
+        <div class="chat-message user-message">
+            <div class="message-content">{message}</div>
+            <div class="message-timestamp">Just now</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+        with st.spinner("Getting response..."):
+            api_history = [
+                {
+                    'isUser': True,
+                    'content': msg['userMessage']
+                } if 'userMessage' in msg else {
+                    'isUser': False,
+                    'content': msg['assistantResponse']
+                }
+                for msg in st.session_state.chat_messages[-5:]
+            ]
+
+            response = send_message(
+            st.session_state.user_id,
+            message,
+            st.session_state.id_token
+        )
+
+            if response:
+                st.markdown(f"""
+                <div class="chat-message assistant-message">
+                    <div class="message-content">{response}</div>
+                    <div class="message-timestamp">Just now</div>
+                </div>
+                """, unsafe_allow_html=True)
+
+                fetch_chat_history.clear()
+                st.rerun()
+            else:
+                st.error("Failed to get response. Please try again.")

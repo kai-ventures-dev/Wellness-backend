@@ -19,6 +19,13 @@ if not firebase_admin._apps:
     })
 db = firestore.client()
 
+# Check if user is logged in
+if 'user' not in st.session_state or not st.session_state.user:
+    st.warning("Please log in to view this page.")
+    if st.button("Go to Login"):
+        st.switch_page("Home.py")
+    st.stop()
+
 st.set_page_config(page_title="Health Tracking", page_icon=None, layout="wide")
 # Add custom CSS to move the logo above the navigation
 st.markdown("""
@@ -44,19 +51,14 @@ st.markdown("""
     """, unsafe_allow_html=True)
 
 
-
-# Check if user is logged in
-if 'user' not in st.session_state or not st.session_state.user:
-    st.warning("Please log in to view this page.")
-    st.stop()
-
 # Add logout button to sidebar
 with st.sidebar:
     if st.session_state.authentication_status:
         if st.button("Logout"):
             st.session_state.user = None
             st.session_state.authentication_status = None
-            st.rerun()
+            st.session_state.user_info = None
+            st.switch_page("Home.py")
 
 st.title("Health Action Tracking")
 
