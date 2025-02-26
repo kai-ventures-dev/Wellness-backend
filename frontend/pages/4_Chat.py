@@ -4,13 +4,22 @@ import logging
 from datetime import datetime
 import os
 import time
-
-# API Configuration
-API_URL = "http://localhost:8080"  # Flask backend URL
+import firebase_admin
+from firebase_admin import firestore
 
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# API Configuration
+API_URL = "http://localhost:8080"  # Flask backend URL
+
+# Initialize Firestore if not already initialized
+if not firebase_admin._apps:
+    firebase_admin.initialize_app(options={
+        'projectId': os.getenv('GOOGLE_CLOUD_PROJECT')
+    })
+db = firestore.client()
 
 @st.cache_data(ttl=3600, show_spinner=False)  # Cache for 1 hour
 def fetch_chat_history(user_id, token):
@@ -37,13 +46,23 @@ def send_message(user_id, message, token):
             'Authorization': f'Bearer {token}',
             'Content-Type': 'application/json'
         }
+        
+        # Check if user has documents
+        docs = db.collection('users').document(user_id).collection('documents').limit(1).get()
+        has_documents = len(list(docs)) > 0
+        
+        # Add a flag to indicate if this is a no-documents scenario
+        payload = {
+            'message': message,
+            'has_documents': has_documents
+        }
+        
         response = requests.post(
             f"{API_URL}/api/chat/chat/{user_id}",
             headers=headers,
-            json={
-                'message': message
-            }
+            json=payload
         )
+        
         if response.status_code == 200:
             print(response.json().get('data', {}).get('response'))
             return response.json().get('data', {}).get('response')
@@ -176,6 +195,26 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
             
             if chat_history:
                 st.session_state.chat_messages = chat_history
+            else:
+                # Add a more helpful greeting message when there's no chat history
+                greeting_message = {
+                    "assistantResponse": """👋 Welcome to your Personal Health Assistant!
+
+I can help you understand medical concepts, answer health-related questions, and provide insights about your medical records once you upload them.
+
+**What I can do right now:**
+- Answer general medical questions
+- Explain medical terminology
+- Discuss common health conditions
+- Provide general health information
+
+**To get personalized analysis:**
+Please upload your medical documents in the Documents section. This will allow me to provide specific insights about your health records.
+
+How can I help you with your health questions today?""",
+                    "timestamp": "Just now"
+                }
+                st.session_state.chat_messages = [greeting_message]
 
         # Display chat messages
         for message in st.session_state.chat_messages:

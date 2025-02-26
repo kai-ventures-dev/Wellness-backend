@@ -117,9 +117,96 @@ def chat_with_assistant(user_id):
         # Get message from request
         data = request.json
         user_message = data.get('message')
+        has_documents = data.get('has_documents', False)
+        
         if not user_message:
             return jsonify({'error': 'No message provided'}), 400
 
+        # Check if the user is asking about uploading documents
+        upload_keywords = ["upload", "document", "file", "add", "medical record", "how to upload", 
+                          "upload document", "upload file", "add document", "add file", "upload medical record",
+                          "how can i upload", "how do i upload", "where to upload", "upload my"]
+        
+        is_asking_about_upload = any(keyword in user_message.lower() for keyword in upload_keywords)
+        
+        if is_asking_about_upload:
+            upload_instructions = """To upload your medical documents:
+
+    1. Go to the Home page by clicking on the "Home" link in the sidebar
+    2. In the "Upload Medical Files" section, click the "Browse files" button to select your medical documents (PDF, PNG, JPG, or JPEG)
+    3. You can select multiple files at once if needed
+    4. After selecting your files, click the "Process Files" button
+    5. Wait for the files to be processed - this may take a few moments
+    6. Once processing is complete, you'll see a success message
+    7. Your documents will now be available for me to analyze and provide personalized insights
+
+    After uploading, you can return to this chat and ask specific questions about your medical records. I'll be able to provide more personalized assistance based on your documents."""
+
+            # Store in Firestore
+            chat_doc = {
+                'timestamp': firestore.SERVER_TIMESTAMP,
+                'userMessage': user_message,
+                'assistantResponse': upload_instructions,
+                'userId': user_id
+            }
+            
+            db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
+
+            return jsonify({
+                'status': 'success',
+                'data': {
+                    'response': upload_instructions,
+                    'timestamp': None
+                }
+            }), 200
+
+        # If user has no documents, use a more general medical assistant approach
+        if not has_documents:
+            system_message = """You are an AI health assistant focused on providing general medical information and guidance.
+
+            IMPORTANT GUIDELINES:
+            1. Only answer questions related to health, medicine, wellness, and medical terminology
+            2. For any non-medical questions, politely redirect the conversation to health topics
+            3. Provide clear, easy-to-understand explanations of medical terms and concepts
+            4. Always remind users that you cannot provide personalized medical advice or diagnosis
+            5. Encourage users to upload their medical documents for more personalized assistance
+            6. Be empathetic and supportive while maintaining professionalism
+            7. Do not make diagnoses or prescribe treatments
+            8. For any questions about specific medical conditions, provide general information only
+            
+            Remember: You are a general health information assistant until the user uploads their medical documents."""
+
+            # Get response from GPT
+            response = client.chat.completions.create(
+                model="gpt-4-turbo-preview",
+                messages=[
+                    {"role": "system", "content": system_message},
+                    {"role": "user", "content": user_message}
+                ],
+                temperature=0.7
+            )
+
+            assistant_response = response.choices[0].message.content
+
+            # Store in Firestore
+            chat_doc = {
+                'timestamp': firestore.SERVER_TIMESTAMP,
+                'userMessage': user_message,
+                'assistantResponse': assistant_response,
+                'userId': user_id
+            }
+            
+            db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
+
+            return jsonify({
+                'status': 'success',
+                'data': {
+                    'response': assistant_response,
+                    'timestamp': None
+                }
+            }), 200
+            
+        # If user has documents, use the existing medical records approach
         # Fetch user's medical context from Firestore
         medical_context = []
         docs = db.collection('users').document(user_id).collection('documents')\

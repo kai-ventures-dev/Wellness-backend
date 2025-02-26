@@ -100,25 +100,38 @@ def validate_name(name):
 
 def signup():
     """Handle signup process"""
-    with st.spinner("Signing up..."):  # Add loading spinner
-        # Existing validation code remains the same
+    with st.spinner("Signing up..."):
+        # Validate all required fields are filled
+        if not st.session_state.first_name or not st.session_state.last_name or not st.session_state.new_email:
+            st.error("All fields are required. Please fill in all the information.")
+            return
+
+        # Validate first name
         is_valid_first_name, first_name_msg = validate_name(st.session_state.first_name)
         if not is_valid_first_name:
             st.error(f"First Name: {first_name_msg}")
             return
 
+        # Validate last name
         is_valid_last_name, last_name_msg = validate_name(st.session_state.last_name)
         if not is_valid_last_name:
             st.error(f"Last Name: {last_name_msg}")
             return
 
-        if st.session_state.new_password != st.session_state.confirm_password:
-            st.error("Passwords do not match!")
+        # Validate email format
+        if not '@' in st.session_state.new_email or not '.' in st.session_state.new_email:
+            st.error("Please enter a valid email address.")
             return
 
+        # Validate passwords match
+        if st.session_state.new_password != st.session_state.confirm_password:
+            st.error("Passwords do not match. Please make sure both passwords are the same.")
+            return
+
+        # Validate password strength
         is_valid, message = validate_password(st.session_state.new_password)
         if not is_valid:
-            st.error(message)
+            st.error(f"Password requirements not met: {message}")
             return
 
         try:
@@ -133,17 +146,25 @@ def signup():
             )
 
             if response.status_code == 201:
-                st.success("Account created successfully!")
-                # Switch to login tab
+                st.success("Account created successfully! Please check your email for verification.")
                 st.session_state.show_login = True
-                # st.rerun()
             else:
                 error_data = response.json()
-                st.error(f"Signup failed: {error_data.get('message', 'Unknown error')}")
+                error_message = error_data.get('message', '').lower()
+                
+                # More descriptive error messages
+                if 'email already exists' in error_message:
+                    st.error("An account with this email already exists. Please use a different email or try logging in.")
+                elif 'invalid email' in error_message:
+                    st.error("Please enter a valid email address.")
+                elif 'weak password' in error_message:
+                    st.error("Please choose a stronger password that meets all requirements.")
+                else:
+                    st.error(f"Unable to create account: {error_data.get('message', 'Unknown error')}")
 
         except Exception as e:
-            st.error(f"An error occurred: {str(e)}")
-            st.info("Please make sure you have a stable internet connection and try again.")
+            st.error("Unable to connect to the server. Please check your internet connection and try again later.")
+            logger.error(f"Signup error: {str(e)}")
 
 def login():
     """Handle login process with verification check"""
@@ -173,11 +194,21 @@ def login():
             return True
         else:
             error_data = response.json()
-            st.error(error_data.get('message', 'Login failed. Please check your credentials.'))
+            error_message = error_data.get('message', '')
+            
+            # More descriptive error messages
+            if 'invalid credentials' in error_message.lower():
+                st.error("Incorrect email or password. Please try again.")
+            elif 'user not found' in error_message.lower():
+                st.error("No account found with this email. Please sign up first.")
+            elif 'not verified' in error_message.lower():
+                st.error("Please verify your email before logging in. Check your inbox for the verification link.")
+            else:
+                st.error("Unable to log in. Please check your credentials and try again.")
             return False
 
     except Exception as e:
-        st.error('Login Failed. Please check your credentials.')
+        st.error("Unable to connect to the server. Please check your internet connection and try again.")
         logger.error(f"Login error: {str(e)}")
         return False
 
@@ -260,33 +291,41 @@ def main():
                 st.button("Login", key="login_button", on_click=handle_login)
 
                 if st.button("Forgot Password?"):
-                    if st.session_state.get("email"):
-                        try:
-                            response = requests.post(
-                                "http://localhost:8080/api/auth/reset-password",
-                                json={"email": st.session_state.email}
-                            )
+                    if not st.session_state.get("email"):
+                        st.warning("Please enter your email address in the field above.")
+                        return
+                    
+                    try:
+                        response = requests.post(
+                            "http://localhost:8080/api/auth/reset-password",
+                            json={"email": st.session_state.email}
+                        )
+                        
+                        if response.status_code == 200:
+                            st.success("Password reset link sent! Please check your email inbox.")
+                            st.info("If you don't see the email, please check your spam folder.")
+                        else:
+                            data = response.json()
+                            error_message = data.get('message', '').lower()
                             
-                            if response.status_code == 200:
-                                st.success("Password reset email sent!")
-                                st.info("Please check your email to reset your password.")
+                            if 'user not found' in error_message:
+                                st.error("No account found with this email address. Please check the email or sign up for a new account.")
+                            elif 'not verified' in error_message:
+                                st.error("Please verify your email first. Check your inbox for the verification link.")
                             else:
-                                data = response.json()
-                                st.error(data.get('message', 'Failed to send reset email'))
-                                if 'details' in data:
-                                    st.info(data['details'])
-                        except Exception as e:
-                            st.error("Failed to send reset email. Please try again later.")
-                            logger.error(f"Password reset error: {str(e)}")
-                    else:
-                        st.warning("Please enter your email address above.")
+                                st.error("Unable to send reset link. Please try again later.")
+                                
+                    except Exception as e:
+                        st.error("Unable to connect to the server. Please try again later.")
+                        logger.error(f"Password reset error: {str(e)}")
 
             with tab2:
                 st.header("Sign Up")
-                st.text_input("First Name", key="first_name")
-                st.text_input("Last Name", key="last_name")
-                st.text_input("Email", key="new_email")
-                password = st.text_input("Password", type="password", key="new_password")
+                st.text_input("First Name *", key="first_name")
+                st.text_input("Last Name *", key="last_name")
+                st.text_input("Email *", key="new_email")
+                password = st.text_input("Password *", type="password", key="new_password",
+                                        help="Required field - Must contain at least 8 characters, uppercase, lowercase, and numbers")
                 
                 if password:
                     is_valid, message = validate_password(password)
@@ -295,7 +334,8 @@ def main():
                     else:
                         st.warning(message)
                 
-                st.text_input("Confirm Password", type="password", key="confirm_password")
+                st.text_input("Confirm Password *", type="password", key="confirm_password",
+                              help="Required field - Must match password")
                 st.button("Sign Up", on_click=signup)
 
     else:

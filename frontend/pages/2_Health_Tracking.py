@@ -7,6 +7,8 @@ import logging
 import plotly.graph_objects as go
 import pandas as pd
 import os
+from openai import OpenAI
+import json
 
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
@@ -18,6 +20,9 @@ if not firebase_admin._apps:
         'projectId': os.getenv('GOOGLE_CLOUD_PROJECT')
     })
 db = firestore.client()
+
+# Initialize OpenAI client
+client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 # Check if user is logged in
 if 'user' not in st.session_state or not st.session_state.user:
@@ -63,7 +68,7 @@ with st.sidebar:
 st.title("Health Action Tracking")
 
 # Create tabs for different tracking sections
-track_tab, impact_tab = st.tabs(["Track Actions", "View Impact"])
+track_tab, activities_tab, impact_tab = st.tabs(["Track Actions", "View Activities", "Impact Analysis"])
 
 with track_tab:
     # Action Categories
@@ -173,8 +178,8 @@ with track_tab:
             except Exception as e:
                 st.error(f"Error tracking action: {str(e)}")
 
-with impact_tab:
-    st.subheader("Action Impact Analysis")
+with activities_tab:
+    st.subheader("Your Health Actions")
     
     # Date range selector
     col1, col2 = st.columns(2)
@@ -183,143 +188,206 @@ with impact_tab:
     with col2:
         end_date = st.date_input("End Date", value=datetime.now())
 
-    # Fix: Get user's health actions with correct user ID
     try:
         if 'user_id' in st.session_state:
             user_id = st.session_state.user_id
             actions = db.collection('users').document(user_id).collection('health_actions')\
                 .where('timestamp', '>=', datetime.combine(start_date, datetime.min.time()))\
                 .where('timestamp', '<=', datetime.combine(end_date, datetime.max.time()))\
+                .order_by('timestamp', direction=firestore.Query.DESCENDING)\
                 .stream()
             
             actions_data = []
             for action in actions:
                 action_dict = action.to_dict()
-                action_dict['id'] = action.id
                 actions_data.append(action_dict)
 
             if actions_data:
-                # Convert to DataFrame for analysis
-                df = pd.DataFrame(actions_data)
-                
-                # Time series visualization
-                st.subheader("Actions Over Time")
-                
-                # Create figure with secondary y-axis
-                fig = go.Figure()
-
-                # Add traces for different metrics
-                categories = df['category'].unique()
-                for category in categories:
-                    category_data = df[df['category'] == category]
-                    fig.add_trace(
-                        go.Scatter(
-                            x=category_data['timestamp'],
-                            y=[1] * len(category_data),
-                            name=category,
-                            mode='markers',
-                            hovertext=[f"{row['type']}: {row['notes']}" for _, row in category_data.iterrows()]
-                        )
-                    )
-
-                # Update layout
-                fig.update_layout(
-                    title="Health Actions Timeline",
-                    xaxis_title="Date",
-                    height=400,
-                    showlegend=True,
-                    hovermode='closest'
-                )
-                st.plotly_chart(fig, use_container_width=True)
-
-                # Impact Analysis
-                st.subheader("Impact Analysis")
-                
-                # Create tabs for different analysis views
-                impact_tabs = st.tabs(["Energy Levels", "Mood Trends", "Activity Patterns"])
-                
-                with impact_tabs[0]:
-                    # Energy levels analysis
-                    energy_df = df[df['impact'].apply(lambda x: 'energy_level' in x)]
-                    if not energy_df.empty:
-                        energy_levels = pd.DataFrame([
-                            {'timestamp': row['timestamp'], 
-                             'energy_level': row['impact']['energy_level'],
-                             'activity': f"{row['category']} - {row['type']}"} 
-                            for _, row in energy_df.iterrows()
-                        ])
+                # Group actions by date
+                current_date = None
+                for action in actions_data:
+                    action_date = action['timestamp'].strftime('%Y-%m-%d')
+                    
+                    # Create new date header if date changes
+                    if action_date != current_date:
+                        current_date = action_date
+                        st.write(f"### {action['timestamp'].strftime('%B %d, %Y')}")
+                    
+                    # Create expandable section for each action
+                    with st.expander(f"🔹 {action['type']} - {action['timestamp'].strftime('%I:%M %p')}"):
+                        col1, col2 = st.columns(2)
                         
-                        fig = go.Figure()
-                        fig.add_trace(
-                            go.Scatter(
-                                x=energy_levels['timestamp'],
-                                y=energy_levels['energy_level'],
-                                mode='lines+markers',
-                                name='Energy Level',
-                                hovertext=energy_levels['activity']
-                            )
-                        )
-                        fig.update_layout(
-                            title="Energy Levels Over Time",
-                            xaxis_title="Date",
-                            yaxis_title="Energy Level",
-                            height=400
-                        )
-                        st.plotly_chart(fig, use_container_width=True)
-                
-                with impact_tabs[1]:
-                    # Mood trends analysis
-                    mood_df = df[df['impact'].apply(lambda x: 'mood' in x)]
-                    if not mood_df.empty:
-                        mood_data = pd.DataFrame([
-                            {'timestamp': row['timestamp'], 
-                             'mood': row['impact']['mood'],
-                             'activity': f"{row['category']} - {row['type']}"} 
-                            for _, row in mood_df.iterrows()
-                        ])
+                        with col1:
+                            st.write("**Category:**", action['category'])
+                            st.write("**Type:**", action['type'])
+                            
+                            # Display specific fields based on action type
+                            if action['type'] in ["Exercise Session", "Physical Therapy", "Sports Activity"]:
+                                st.write("**Duration:**", f"{action.get('duration', 'N/A')} minutes")
+                                st.write("**Intensity:**", action.get('intensity', 'N/A'))
+                                st.write("**Activity:**", action.get('activity_type', 'N/A'))
+                            elif action['type'] == "Daily Steps":
+                                st.write("**Steps:**", action.get('steps', 'N/A'))
+                            elif action['type'] == "Sleep":
+                                st.write("**Hours Slept:**", action.get('sleep_hours', 'N/A'))
+                                st.write("**Sleep Quality:**", action.get('sleep_quality', 'N/A'))
+                            elif action['type'] in ["Meal", "Hydration"]:
+                                st.write("**Quantity:**", f"{action.get('quantity', 'N/A')} {action.get('unit', '')}")
+                                st.write("**Category:**", action.get('category', 'N/A'))
                         
-                        fig = go.Figure()
-                        fig.add_trace(
-                            go.Scatter(
-                                x=mood_data['timestamp'],
-                                y=mood_data['mood'],
-                                mode='lines+markers',
-                                name='Mood',
-                                hovertext=mood_data['activity']
-                            )
-                        )
-                        fig.update_layout(
-                            title="Mood Trends Over Time",
-                            xaxis_title="Date",
-                            yaxis_title="Mood",
-                            height=400
-                        )
-                        st.plotly_chart(fig, use_container_width=True)
-                
-                with impact_tabs[2]:
-                    # Activity patterns
-                    st.write("Activity Frequency by Category")
-                    activity_counts = df['category'].value_counts()
-                    fig = go.Figure(data=[
-                        go.Bar(
-                            x=activity_counts.index,
-                            y=activity_counts.values
-                        )
-                    ])
-                    fig.update_layout(
-                        title="Activity Distribution",
-                        xaxis_title="Category",
-                        yaxis_title="Number of Activities",
-                        height=400
-                    )
-                    st.plotly_chart(fig, use_container_width=True)
+                        with col2:
+                            st.write("**How you felt:**")
+                            st.write("Energy Level:", action['impact'].get('energy_level', 'N/A'))
+                            st.write("Mood:", action['impact'].get('mood', 'N/A'))
+                            if 'pain_level' in action:
+                                st.write("Pain Level:", action.get('pain_level', 'N/A'))
+                            
+                            if action.get('notes'):
+                                st.write("**Notes:**")
+                                st.write(action['notes'])
 
             else:
-                st.info("No health actions recorded in the selected date range. Start tracking actions to see the impact analysis.")
+                st.info("No health actions recorded in the selected date range. Start tracking actions to see your history.")
 
         else:
             st.error("User ID not found. Please log in again.")
 
     except Exception as e:
-        st.error(f"Error loading impact analysis: {str(e)}")
-        logger.error(f"Error loading impact analysis: {str(e)}") 
+        st.error(f"Error loading health actions: {str(e)}")
+        logger.error(f"Error loading health actions: {str(e)}")
+
+with impact_tab:
+    # Add a button to trigger the analysis
+    if st.button("Generate Impact Analysis"):
+        st.subheader("Health Impact Analysis")
+        
+        try:
+            if 'user_id' not in st.session_state:
+                st.error("User ID not found. Please log in again.")
+                st.stop()
+
+            user_id = st.session_state.user_id
+            
+            with st.spinner("Fetching your health data..."):
+                # Fetch health actions
+                actions = db.collection('users').document(user_id).collection('health_actions')\
+                    .order_by('timestamp', direction=firestore.Query.DESCENDING)\
+                    .limit(50)\
+                    .stream()
+                
+                actions_data = []
+                for action in actions:
+                    action_dict = action.to_dict()
+                    actions_data.append(action_dict)
+
+                # Fetch lab results from documents
+                docs = db.collection('users').document(user_id).collection('documents')\
+                    .order_by('uploadDate', direction=firestore.Query.DESCENDING)\
+                    .stream()
+                
+                lab_results = []
+                for doc in docs:
+                    doc_data = doc.to_dict()
+                    if 'extractedText' in doc_data:
+                        lab_results.append(doc_data['extractedText'])
+
+            if not actions_data:
+                st.warning("No health activities found. Please track some activities to see their impact.")
+                st.stop()
+
+            if not lab_results:
+                st.warning("No lab results found. Please upload your medical documents to see the impact analysis.")
+                st.stop()
+
+            with st.spinner("Analyzing your health data..."):
+                # Prepare the data for analysis
+                activities_summary = []
+                for action in actions_data:
+                    summary = {
+                        "type": action['type'],
+                        "category": action['category'],
+                        "timestamp": action['timestamp'].strftime('%Y-%m-%d %H:%M'),
+                        "impact": action['impact']
+                    }
+                    
+                    # Add specific details based on action type
+                    if 'duration' in action:
+                        summary['duration'] = action['duration']
+                    if 'intensity' in action:
+                        summary['intensity'] = action['intensity']
+                    if 'sleep_hours' in action:
+                        summary['sleep_hours'] = action['sleep_hours']
+                    
+                    activities_summary.append(summary)
+
+                # Create prompt for OpenAI
+                prompt = f"""Analyze the following health activities and lab results data:
+
+                Health Activities:
+                {json.dumps(activities_summary, indent=2)}
+
+                Lab Results:
+                {' '.join(lab_results)}
+
+                Structure the analysis as follows:
+
+                SECTION FORMAT:
+                [Activity Name]
+                • Health Markers Impacted:
+                  - Specific lab values
+                  - Current measurements
+                  - Documented improvements
+                • Activity Details:
+                  - Current frequency/intensity
+                  - Effectiveness on markers
+                  - Areas of improvement
+                • Recommendations:
+                  - Optimal frequency/intensity
+                  - Target metrics
+                  - Suggested modifications
+
+                Requirements:
+                - Each section must show direct relationships between activities and specific lab markers
+                - Include only evidence-based connections from the provided data
+                - Use exact measurements and values
+                - Provide specific, measurable targets
+                - Focus on quantifiable improvements
+
+                Note: Start directly with the activity sections. No introduction or summary needed."""
+
+                # Get analysis from OpenAI
+                response = client.chat.completions.create(
+                    model="gpt-4-turbo-preview",
+                    messages=[
+                        {"role": "system", "content": "You are a health analytics expert specializing in analyzing relationships between activities and health outcomes."},
+                        {"role": "user", "content": prompt}
+                    ],
+                    temperature=0.7
+                )
+
+                analysis = response.choices[0].message.content
+
+                # Display the analysis in an organized way
+                sections = analysis.split('\n\n')
+                for section in sections:
+                    if section.strip():
+                        # Check if it's a header
+                        if section.startswith('#'):
+                            st.subheader(section.strip('# '))
+                        else:
+                            # Create an expander for each major section
+                            header = section.split('\n')[0]
+                            with st.expander(header):
+                                st.write(section)
+
+                # Add a note about the analysis
+                st.info("""
+                Note: This analysis is based on your tracked activities and lab results. 
+                The correlations and suggestions are AI-generated insights and should be discussed with your healthcare provider.
+                """)
+
+        except Exception as e:
+            st.error(f"Error generating impact analysis: {str(e)}")
+            logger.error(f"Error in impact analysis: {str(e)}")
+    else:
+        st.info("Click the button above to generate an analysis of how your activities are impacting your health markers.") 
