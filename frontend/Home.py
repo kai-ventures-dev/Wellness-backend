@@ -146,7 +146,7 @@ def signup():
             )
 
             if response.status_code == 201:
-                st.success("Account created successfully! Please check your email for verification.")
+                st.success("Account created successfully!")
                 st.session_state.show_login = True
             else:
                 error_data = response.json()
