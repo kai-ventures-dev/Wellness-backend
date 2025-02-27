@@ -3,11 +3,10 @@
 Backend service for processing and storing documents with OCR capabilities.
 
 ## Core Features
-- Upload multiple documents (PDF, Images, DOC, DOCX, TXT)
+- Upload multiple documents (PDF, PNG JPG JPEG)
 - Extract text using OCR
 - Store files in Firebase Storage
 - Organize files by user ID
-- Simple test interface included
 
 ## Setup Guide
 
@@ -36,7 +35,7 @@ Backend service for processing and storing documents with OCR capabilities.
    - Initialize and select project:
      ```bash
      gcloud init
-     # Select project: wellness-app-442920
+     # Select project: wellness-app-a00a6
      ```
    - Set up authentication:
      ```bash
