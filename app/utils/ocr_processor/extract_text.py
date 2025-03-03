@@ -8,17 +8,14 @@ import pytesseract
 
 logger = logging.getLogger(__name__)
 
-# Initialize OpenAI client
 client = OpenAI()
 
 async def extract_text_from_image(image: Image.Image) -> str:
     """Extract text from image using OCR"""
     try:
-        # Convert image to RGB if necessary
         if image.mode not in ('L', 'RGB'):
             image = image.convert('RGB')
         
-        # Use pytesseract to extract text
         text = pytesseract.image_to_string(image)
         
         if text.strip():
@@ -33,7 +30,6 @@ def analyze_image_with_gpt(image: Image.Image) -> Dict[str, str]:
     """
     Analyze image using GPT-4o-mini API to determine content type and extract information
     """
-    # Save image to temporary buffer
     with io.BytesIO() as buffer:
         image.save(buffer, format="JPEG")
         base64_image = base64.b64encode(buffer.getvalue()).decode("utf-8")
@@ -65,7 +61,6 @@ def analyze_image_with_gpt(image: Image.Image) -> Dict[str, str]:
 
         print("GPT Response: ", content)
         
-        # Parse the response
         if content.startswith("TYPE: TEXT"):
             return {
                 "type": "text",

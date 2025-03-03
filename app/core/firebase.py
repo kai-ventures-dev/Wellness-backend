@@ -11,7 +11,6 @@ firebase_admin.initialize_app(cred, {
 
 bucket = storage.bucket()
 
-# Set up logging
 logger = logging.getLogger(__name__)
 
 class FirebaseHandler:
@@ -38,7 +37,6 @@ class FirebaseHandler:
                 filename = blob.name.split('/')[-1]
                 user_id = blob.name.split('/')[1] if len(blob.name.split('/')) > 2 else None
                 
-                # Get the download URL using Pyrebase since it's already configured
                 url = self.storage.child(blob.name).get_url(None)
                 
                 storage_files.append({
@@ -52,5 +50,4 @@ class FirebaseHandler:
             logger.error(f"Error listing Firebase files: {str(e)}")
             return []
 
-# Initialize Firebase handler
 firebase_handler = FirebaseHandler() 

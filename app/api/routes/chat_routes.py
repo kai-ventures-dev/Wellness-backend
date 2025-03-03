@@ -4,23 +4,18 @@ from firebase_admin import firestore, auth
 from openai import OpenAI
 import os
 
-# Initialize logger
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Initialize OpenAI client
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
-# Initialize Firestore
 db = firestore.client()
 
-# Create blueprint
 chat_blueprint = Blueprint('chat', __name__)
 
 def get_or_create_assistant():
     """Get existing assistant or create a new one"""
     try:
-        # Try to get assistant ID from environment variable
         assistant_id = os.getenv("OPENAI_ASSISTANT_ID")
         
         if assistant_id:
@@ -32,7 +27,6 @@ def get_or_create_assistant():
                 assistant_id = None
         
         if not assistant_id:
-            # Create new assistant
             assistant = client.beta.assistants.create(
             name="Health Assistant",
             instructions="""You are an AI health assistant EXCLUSIVELY focused on helping patients understand THEIR medical records.
@@ -53,7 +47,6 @@ def get_or_create_assistant():
             tools=[{"type": "file_search"}]
 )
             
-            # Print the assistant ID to console
             print("\n" + "="*50)
             print("CREATED NEW ASSISTANT")
             print(f"ASSISTANT ID: {assistant.id}")
@@ -70,7 +63,6 @@ def get_or_create_assistant():
 def get_or_create_thread(user_id):
     """Get existing thread or create a new one for the user"""
     try:
-        # Check Firestore for existing thread
         user_ref = db.collection('users').document(user_id)
         user_data = user_ref.get().to_dict()
         
@@ -78,17 +70,14 @@ def get_or_create_thread(user_id):
         
         if thread_id:
             try:
-                # Verify thread exists
                 thread = client.beta.threads.retrieve(thread_id)
                 return thread
             except Exception as e:
                 logger.error(f"Failed to retrieve thread: {e}")
                 thread_id = None
         
-        # Create new thread if none exists
         thread = client.beta.threads.create()
         
-        # Store thread ID in Firestore
         user_ref.set({'thread_id': thread.id}, merge=True)
         logger.info(f"Created new thread for user {user_id}: {thread.id}")
         
@@ -101,7 +90,6 @@ def get_or_create_thread(user_id):
 @chat_blueprint.route('/chat/<user_id>', methods=['POST'])
 def chat_with_assistant(user_id):
     try:
-        # Verify authorization
         authorization = request.headers.get('Authorization')
         if not authorization or not authorization.startswith('Bearer '):
             return jsonify({'error': 'No valid authorization header'}), 401
@@ -114,7 +102,6 @@ def chat_with_assistant(user_id):
         except Exception as e:
             return jsonify({'error': f'Invalid token: {str(e)}'}), 401
 
-        # Get message from request
         data = request.json
         user_message = data.get('message')
         has_documents = data.get('has_documents', False)
@@ -122,7 +109,6 @@ def chat_with_assistant(user_id):
         if not user_message:
             return jsonify({'error': 'No message provided'}), 400
 
-        # Check if the user is asking about uploading documents
         upload_keywords = ["upload", "document", "file", "add", "medical record", "how to upload", 
                           "upload document", "upload file", "add document", "add file", "upload medical record",
                           "how can i upload", "how do i upload", "where to upload", "upload my"]
@@ -142,7 +128,6 @@ def chat_with_assistant(user_id):
 
     After uploading, you can return to this chat and ask specific questions about your medical records. I'll be able to provide more personalized assistance based on your documents."""
 
-            # Store in Firestore
             chat_doc = {
                 'timestamp': firestore.SERVER_TIMESTAMP,
                 'userMessage': user_message,
@@ -160,7 +145,6 @@ def chat_with_assistant(user_id):
                 }
             }), 200
 
-        # If user has no documents, use a more general medical assistant approach
         if not has_documents:
             system_message = """You are an AI health assistant focused on providing general medical information and guidance.
 
@@ -176,7 +160,6 @@ def chat_with_assistant(user_id):
             
             Remember: You are a general health information assistant until the user uploads their medical documents."""
 
-            # Get response from GPT
             response = client.chat.completions.create(
                 model="gpt-4-turbo-preview",
                 messages=[
@@ -188,7 +171,6 @@ def chat_with_assistant(user_id):
 
             assistant_response = response.choices[0].message.content
 
-            # Store in Firestore
             chat_doc = {
                 'timestamp': firestore.SERVER_TIMESTAMP,
                 'userMessage': user_message,
@@ -206,8 +188,6 @@ def chat_with_assistant(user_id):
                 }
             }), 200
             
-        # If user has documents, use the existing medical records approach
-        # Fetch user's medical context from Firestore
         medical_context = []
         docs = db.collection('users').document(user_id).collection('documents')\
             .order_by('uploadDate', direction=firestore.Query.DESCENDING).stream()
@@ -217,7 +197,6 @@ def chat_with_assistant(user_id):
             if 'extractedText' in doc_data:
                 medical_context.append(doc_data['extractedText'])
 
-        # Log the number of documents found
         logger.info(f"Found {len(medical_context)} documents for user {user_id}")
 
         if not medical_context:
@@ -230,10 +209,8 @@ def chat_with_assistant(user_id):
                 }
             }), 200
 
-        # Combine all medical context
         combined_context = "\n\n=== Next Document ===\n\n".join(medical_context)
 
-        # Create system message with medical context
         system_message = f"""You are an AI health assistant EXCLUSIVELY focused on helping patients understand THEIR medical records provided below.
         ONLY respond to questions directly related to the patient's medical records in the provided context.
         
@@ -254,7 +231,6 @@ def chat_with_assistant(user_id):
         
         Remember: You are NOT a general information assistant. You are ONLY here to help this patient understand their personal medical records provided above. For ANY topic not found in these records, politely redirect using natural, varied language."""
 
-        # Get response from GPT
         response = client.chat.completions.create(
             model="gpt-4-turbo-preview",
             messages=[
@@ -266,7 +242,6 @@ def chat_with_assistant(user_id):
 
         assistant_response = response.choices[0].message.content
 
-        # Store in Firestore
         chat_doc = {
             'timestamp': firestore.SERVER_TIMESTAMP,
             'userMessage': user_message,
@@ -294,12 +269,10 @@ def chat_with_assistant(user_id):
 @chat_blueprint.route('/chat-history/<user_id>', methods=['GET'])
 def get_chat_history(user_id):
     try:
-        # Get authorization header
         authorization = request.headers.get('Authorization')
         if not authorization or not authorization.startswith('Bearer '):
             return jsonify({'error': 'No valid authorization header'}), 401
 
-        # Verify Firebase token
         token = authorization.split(' ')[1]
         try:
             decoded_token = auth.verify_id_token(token)
@@ -308,7 +281,6 @@ def get_chat_history(user_id):
         except Exception as e:
             return jsonify({'error': f'Invalid token: {str(e)}'}), 401
 
-        # Get chat history from Firestore
         chat_docs = db.collection('users').document(user_id).collection('chatHistory')\
             .order_by('timestamp', direction=firestore.Query.ASCENDING)\
             .limit(50)\
@@ -317,7 +289,6 @@ def get_chat_history(user_id):
         chat_history = []
         for doc in chat_docs:
             chat_data = doc.to_dict()
-            # Convert Firestore timestamp to string if it exists
             timestamp = chat_data.get('timestamp')
             if timestamp:
                 timestamp = timestamp.strftime('%Y-%m-%d %H:%M:%S') if hasattr(timestamp, 'strftime') else None
@@ -346,12 +317,10 @@ def get_chat_history(user_id):
 @chat_blueprint.route('/chat-clear/<user_id>', methods=['DELETE'])
 def clear_chat_history(user_id):
     try:
-        # Verify authorization
         authorization = request.headers.get('Authorization')
         if not authorization or not authorization.startswith('Bearer '):
             return jsonify({'error': 'No valid authorization header'}), 401
 
-        # Verify Firebase token
         token = authorization.split(' ')[1]
         try:
             decoded_token = auth.verify_id_token(token)
@@ -360,20 +329,16 @@ def clear_chat_history(user_id):
         except Exception as e:
             return jsonify({'error': f'Invalid token: {str(e)}'}), 401
 
-        # Get reference to chat collection
         chat_ref = db.collection('users').document(user_id).collection('chatHistory')
         
-        # Get all documents
         docs = chat_ref.limit(500).get()
         deleted_count = 0
 
         while docs:
-            # Delete documents in current batch
             for doc in docs:
                 doc.reference.delete()
                 deleted_count += 1
             
-            # Get next batch of documents
             docs = chat_ref.limit(500).get()
             
         logger.info(f"Successfully deleted {deleted_count} chat messages for user {user_id}")

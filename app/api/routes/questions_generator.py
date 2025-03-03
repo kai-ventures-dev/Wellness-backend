@@ -4,10 +4,8 @@ from firebase_admin import firestore
 from openai import OpenAI
 import os
 
-# Initialize logger
 logger = logging.getLogger(__name__)
 
-# Initialize Firestore client
 db = firestore.client()
 
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
@@ -27,7 +25,6 @@ def generate_questions(user_id):
                 'message': 'Authorization header is required'
             }), 401
 
-        # Fetch all questions documents, ordered by date
         questions_ref = db.collection('users').document(user_id)\
             .collection('generatedQuestions')\
             .order_by('generatedAt', direction=firestore.Query.DESCENDING)
@@ -35,7 +32,6 @@ def generate_questions(user_id):
         questions_docs = list(questions_ref.stream())
         
         if not questions_docs:
-            # Return default questions if none found
             return {
                 "status": "success",
                 "message": "No medical documents found",
@@ -46,7 +42,6 @@ def generate_questions(user_id):
                 }]
             }
 
-        # Organize questions by date
         all_questions = []
         for doc in questions_docs:
             doc_data = doc.to_dict()

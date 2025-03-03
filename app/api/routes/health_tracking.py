@@ -3,11 +3,9 @@ from firebase_admin import auth, firestore
 import logging
 import re
 
-# Initialize logger
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# Initialize Firestore client
 db = firestore.client()
 
 health_blueprint = Blueprint('health', __name__)
@@ -50,12 +48,10 @@ def track_health_action(user_id):
 @health_blueprint.route('/actions/<user_id>', methods=['GET'])
 def get_health_actions(user_id):
     try:
-        # Get authorization header
         authorization = request.headers.get('Authorization')
         if not authorization or not authorization.startswith('Bearer '):
             return jsonify({'error': 'No valid authorization header'}), 401
 
-        # Verify Firebase token
         token = authorization.split(' ')[1]
         try:
             decoded_token = auth.verify_id_token(token)
@@ -64,11 +60,9 @@ def get_health_actions(user_id):
         except Exception as e:
             return jsonify({'error': f'Invalid token: {str(e)}'}), 401
 
-        # Get query parameters
         start_date = request.args.get('start_date')
         end_date = request.args.get('end_date')
 
-        # Query Firestore
         query = db.collection('users').document(user_id).collection('health_actions')
         if start_date:
             query = query.where('timestamp', '>=', start_date)
@@ -90,24 +84,20 @@ def get_health_actions(user_id):
 async def get_impact_analysis(user_id):
     try:
         print("Starting impact analysis for user:", user_id)
-        # Get authorization header
         auth_header = request.headers.get('Authorization')
         print("Auth header:", auth_header)
         if not auth_header or not auth_header.startswith('Bearer '):
             return jsonify({'error': 'No valid authorization header'}), 401
 
-        # Get token
         token = auth_header.split(' ')[1]
         print("Token extracted")
         
-        # Verify Firebase token
         try:
             print("Verifying token...")
             decoded_token = auth.verify_id_token(token)
             token_user_id = decoded_token['uid']
             print("Token verified for user:", token_user_id)
             
-            # Verify user has access
             if token_user_id != user_id:
                 return jsonify({'error': 'Unauthorized access'}), 403
                 
@@ -118,7 +108,6 @@ async def get_impact_analysis(user_id):
 
         try:
             print("Getting lab results...")
-            # Get lab results
             lab_results = []
             test_analysis = {}
             lab_docs = db.collection('users').document(user_id).collection('labResults').stream()
@@ -130,7 +119,6 @@ async def get_impact_analysis(user_id):
                         value = test.get('value', '')
                         range_str = test.get('range', '')
                         
-                        # Analyze each test
                         try:
                             range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
                             if range_match and value:
@@ -166,7 +154,6 @@ async def get_impact_analysis(user_id):
                     'message': 'No lab results found for analysis.'
                 })
 
-            # Return analysis results
             return jsonify({
                 'status': 'success',
                 'test_analysis': test_analysis,
@@ -216,14 +203,12 @@ def get_test_recommendations(test_name, status):
         }
     }
     
-    # Get recommendations for the test if available
     test_key = next((key for key in recommendations.keys() 
                     if key.lower() in test_name.lower()), None)
     
     if test_key and status in recommendations[test_key]:
         return recommendations[test_key][status]
     
-    # Default recommendations if specific ones aren't available
     return [
         'Monitor your values regularly',
         'Maintain a healthy lifestyle',

@@ -6,29 +6,23 @@ from langchain.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from dotenv import load_dotenv
 
-# Load environment variables
 load_dotenv()
 
-# Set up logging
 logger = logging.getLogger(__name__)
 
-# Load OpenAI API key from environment
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 if not OPENAI_API_KEY:
     raise ValueError("OPENAI_API_KEY environment variable is not set")
 
-# Set OpenAI API key for LangChain
 os.environ["OPENAI_API_KEY"] = OPENAI_API_KEY
 
 class LabAnalyzer:
     def __init__(self):
-        # Initialize the ChatGPT model
         self.chat_model = ChatOpenAI(
             model_name="gpt-4o-mini",
             temperature=0
         )
 
-        # Create the chat prompt template for lab results
         self.lab_template = """You are an experienced medical doctor specializing in laboratory result interpretation and patient care. Analyze the given text and provide a clear, focused assessment.
         Given text to analyze:
         {text}
@@ -94,7 +88,6 @@ class LabAnalyzer:
 
         Note: This is general medical guidance. Please consult your healthcare provider before making any medical decisions."""
 
-        # Create the chat prompt template for medical images
         self.medical_image_template = """You are a medical image analyzer.
         Analyze this medical image description and provide a structured summary.
 
@@ -112,11 +105,9 @@ class LabAnalyzer:
         RECOMMENDATIONS:
         - [List any recommended follow-up actions if applicable]"""
 
-        # Create the prompts
         self.lab_prompt = ChatPromptTemplate.from_template(self.lab_template)
         self.medical_image_prompt = ChatPromptTemplate.from_template(self.medical_image_template)
         
-        # Create the chains
         self.lab_chain = self.lab_prompt | self.chat_model | StrOutputParser()
         self.medical_image_chain = self.medical_image_prompt | self.chat_model | StrOutputParser()
 
@@ -154,6 +145,7 @@ class LabAnalyzer:
                 print("Processing string content...")
                 result = self.lab_chain.invoke({"text": content})
                 print("GPT response received")
+                print("result: ", result)
             else:
                 print("Processing structured content...")
                 processed_content = self.process_content(content)
@@ -200,13 +192,12 @@ class LabAnalyzer:
             structured_response = {
                 "test_results": [],
                 "abnormal_values": [],
-                "vital_signs": [],  # Add this line
+                "vital_signs": [], 
                 "summary": [],
                 "loinc_reference": [],
                 "medical_images": []
             }
 
-            # Check if we only have a summary
             if list(sections.keys()) == ["SUMMARY"]:
                 print("Processing summary-only response...")
                 structured_response["summary"] = sections["SUMMARY"]
@@ -216,7 +207,6 @@ class LabAnalyzer:
                     "type": "summary_only"
                 }
 
-            # Process full lab results if present
             if "TEST RESULTS" in sections:
                 print("Processing test results...")
                 for line in sections["TEST RESULTS"]:
@@ -251,7 +241,7 @@ class LabAnalyzer:
                 for line in sections["VITAL SIGNS"]:
                     if '|' in line:  # Changed from ':' to '|'
                         parts = [p.strip() for p in line.split('|')]
-                        if len(parts) >= 3:  # Expecting at least 3 parts: name, value, units
+                        if len(parts) >= 3:
                             structured_response["vital_signs"].append({
                                 "name": parts[0],
                                 "value": parts[1],
@@ -279,5 +269,4 @@ class LabAnalyzer:
                 "status": "error"
             }
 
-# Initialize lab analyzer
 lab_analyzer = LabAnalyzer() 

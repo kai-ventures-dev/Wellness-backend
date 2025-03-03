@@ -4,7 +4,6 @@ from pathlib import Path
 import time
 from .files_proecssing import process_pdf, process_docx, process_image, process_text
 
-# Set up logging
 logger = logging.getLogger(__name__)
 
 async def process_file(file_path: str) -> dict:
@@ -18,7 +17,6 @@ async def process_file(file_path: str) -> dict:
         file_path = str(file_path)
         file_extension = Path(file_path).suffix.lower()
         
-        # Process based on file type
         if file_extension in ['.pdf']:
             result = await process_pdf(file_path)
         elif file_extension in ['.docx', '.doc']:
@@ -44,7 +42,6 @@ async def process_file(file_path: str) -> dict:
 
 def check_dependencies(POPPLER_PATH):
     """Check if required dependencies are properly installed"""
-    # Check Poppler
     poppler_path = Path(POPPLER_PATH)
     if not poppler_path.exists() or not (poppler_path / 'pdftoppm.exe').exists():
         raise Exception(

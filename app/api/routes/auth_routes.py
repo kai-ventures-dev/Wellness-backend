@@ -10,10 +10,8 @@ from app.config import FIREBASE_CONFIG
 auth_blueprint = Blueprint('auth', __name__)
 logger = logging.getLogger(__name__)
 
-# Initialize Firestore
 db = firestore.client()
 
-# Initialize Firebase Authentication
 firebase = pyrebase.initialize_app(FIREBASE_CONFIG)
 auth_instance = firebase.auth()
 
@@ -21,7 +19,6 @@ auth_instance = firebase.auth()
 def signup():
     try:
         data = request.get_json()
-        # Validate required fields
         required_fields = ['email', 'password', 'firstName', 'lastName']
         if not all(field in data for field in required_fields):
             return jsonify({
@@ -31,7 +28,6 @@ def signup():
             }), 400
             
         try:
-            # Create user in Firebase Auth
             user = auth_instance.create_user_with_email_and_password(
                 data['email'],
                 data['password']
@@ -40,7 +36,6 @@ def signup():
             # Send verification email
             # auth_instance.send_email_verification(user['idToken'])
             
-            # Store user data in Firestore
             user_data = {
                 'firstName': data['firstName'],
                 'lastName': data['lastName'],
@@ -89,26 +84,21 @@ def verify_signup():
         if not data.get('email') or not data.get('password'):
             return jsonify({'error': 'Email and password required'}), 400
         
-        # Sign in to get the latest user info
         user = auth_instance.sign_in_with_email_and_password(
             data['email'],
             data['password']
         )
         
-        # Get the user's info from Firebase Auth
         user_info = auth_instance.get_account_info(user['idToken'])
         
-        # Check if email is verified
         if not user_info['users'][0]['emailVerified']:
             return jsonify({'error': 'Email not verified. Please check your email and verify your account.'}), 400
         
-        # Update user status in Firestore
         db.collection('users').document(user['localId']).update({
             'verified': True,
             'lastLogin': datetime.now()
         })
         
-        # Get user info from Firestore
         user_data = db.collection('users').document(user['localId']).get().to_dict()
         
         return jsonify({
@@ -138,13 +128,11 @@ def resend_verification():
             }), 400
             
         try:
-            # Sign in with email and password to get a fresh token
             user = auth_instance.sign_in_with_email_and_password(
                 data['email'],
                 data['password']
             )
             
-            # Send verification email using the fresh token
             auth_instance.send_email_verification(user['idToken'])
             
             return jsonify({
@@ -198,7 +186,6 @@ def login():
             
         try:
             logger.info(f"Login attempt for email: {data.get('email')}") 
-            # Sign in with email and password
             user = auth_instance.sign_in_with_email_and_password(
                 data['email'],
                 data['password']
@@ -206,7 +193,6 @@ def login():
 
             logger.info(f"Firebase authentication successful for user: {user['localId']}")
             
-            # Get user info from Firestore
             user_doc = db.collection('users').document(user['localId']).get()
             
             if not user_doc.exists:
@@ -268,7 +254,6 @@ def reset_password():
             }), 400
             
         try:
-            # Use auth_instance instead of auth for sending reset email
             auth_instance.send_password_reset_email(data['email'])
             
             return jsonify({

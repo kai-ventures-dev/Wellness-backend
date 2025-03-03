@@ -404,16 +404,16 @@ def main():
                             
                             # Store file information in Firestore
                             progress_placeholder.info("Saving document information...")
-                            for file_info in result.get('files', []):
-                                logger.info(f"Storing document info: {file_info}")
-                                doc_ref = db.collection('users').document(user_id).collection('documents').add({
-                                    'filename': file_info.get('filename'),
-                                    'uploadDate': datetime.now(),
-                                    'savedAs': file_info.get('saved_as'),
-                                    'storageUrl': file_info.get('storage_url'),
-                                    'status': 'processed'
-                                })
-                                logger.info(f"Document stored with ID: {doc_ref.id}")
+                            # for file_info in result.get('files', []):
+                            #     logger.info(f"Storing document info: {file_info}")
+                            #     doc_ref = db.collection('users').document(user_id).collection('documents').add({
+                            #         'filename': file_info.get('filename'),
+                            #         'uploadDate': datetime.now(),
+                            #         'savedAs': file_info.get('saved_as'),
+                            #         'storageUrl': file_info.get('storage_url'),
+                            #         'status': 'processed'
+                            #     })
+                            #     logger.info(f"Document stored with ID: not added")
                             
                             # Clear the progress message
                             progress_placeholder.empty()
@@ -428,6 +428,7 @@ def main():
                             with st.expander("View Processing Results"):
                                 st.write(f"Total Files: {result.get('total_files', 0)}")
                                 
+                                print("result: ", result)
                                 if result.get('medical_files'):
                                     st.write("Medical Files Processed:")
                                     for filename in result['medical_files']:

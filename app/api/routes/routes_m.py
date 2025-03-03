@@ -12,10 +12,8 @@ from werkzeug.utils import secure_filename
 import tempfile
 import json
 
-# Set up logging
 logger = logging.getLogger(__name__)
 
-# Initialize OpenAI client
 client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
 
 db = firestore.client()
@@ -24,7 +22,6 @@ routes_blueprint = Blueprint('routes', __name__)
 
 @routes_blueprint.route('/upload', methods=['POST'])
 async def upload_files():
-    # Initialize response data structure
     response_data = {
         "user_id": None,
         "total_files": 0,
@@ -35,19 +32,16 @@ async def upload_files():
         "message": None
     }
 
-    # Get authorization header
     auth_header = request.headers.get('Authorization')
     if not auth_header:
         return jsonify({"error": "No authorization header"}), 401
 
     try:
-        # Verify Firebase token
         token = auth_header.split(' ')[1]
         decoded_token = auth.verify_id_token(token)
         user_id = decoded_token['uid']
         response_data["user_id"] = user_id
 
-        # Check if files were uploaded
         if 'files' not in request.files:
             return jsonify({"error": "No files uploaded"}), 400
 
@@ -64,32 +58,25 @@ async def upload_files():
                 continue
 
             try:
-                # Create temporary file
                 temp_dir = tempfile.mkdtemp()
                 temp_path = os.path.join(temp_dir, secure_filename(file.filename))
                 file.save(temp_path)
 
-                # Process file with OCR
                 ocr_result = await process_file(temp_path)
 
-                # Extract text
                 extracted_text = ""
                 if isinstance(ocr_result, dict) and "text" in ocr_result:
                     extracted_text = ocr_result["text"]
 
                 if extracted_text:
-                    # Check if file contains medical data
-                    if await has_medical_data(extracted_text):
+                    if has_medical_data(extracted_text):
                         combined_text.append(extracted_text)
                         
-                        # Generate unique filename
                         unique_filename = generate_unique_filename(file.filename)
                         
-                        # Upload to Firebase Storage
                         cloud_path = f"uploads/{user_id}/{unique_filename}"
                         download_url = firebase_handler.upload_file(temp_path, cloud_path)
                         
-                        # Store document info in Firestore
                         doc_ref = db.collection('users').document(user_id).collection('documents').add({
                             'filename': file.filename,
                             'savedAs': unique_filename,
@@ -98,33 +85,31 @@ async def upload_files():
                             'storageUrl': download_url,
                             'status': 'processed'
                         })
-                        
-                        file_info = {
-                            "filename": file.filename,
-                            "saved_as": unique_filename,
-                            "storage_url": download_url,
-                            "doc_id": doc_ref.id
-                        }
-                        cloud_paths.append(file_info)
                         medical_files.append(file.filename)
+                        
+                        # file_info = {
+                        #     "filename": file.filename,
+                        #     "saved_as": unique_filename,
+                        #     "storage_url": download_url,
+                        #     "doc_id": doc_ref.id
+                        # }
+                        # cloud_paths.append(file_info)
+                        
                     else:
                         skipped_files.append(file.filename)
             except Exception as e:
                 logger.error(f"Error processing file {file.filename}: {str(e)}")
                 skipped_files.append(file.filename)
             finally:
-                # Clean up temporary files
                 if temp_path and os.path.exists(temp_path):
                     os.remove(temp_path)
                 if temp_dir and os.path.exists(temp_dir):
                     os.rmdir(temp_dir)
 
-        # Update response data with results
         response_data["medical_files"] = medical_files
         response_data["skipped_files"] = skipped_files
         response_data["files"] = cloud_paths
 
-        # Analyze the combined text if medical data was found
         if combined_text:
             logger.info("Medical data found, starting analysis")
             merged_text = "\n\n=== Next Document ===\n\n".join(combined_text)
@@ -132,31 +117,25 @@ async def upload_files():
             analysis_result = lab_analyzer.analyze_text(merged_text)
             logger.info(f"Analysis result received: {analysis_result}")
             
-            # Store lab results in Firestore if analysis was successful
             if analysis_result.get("status") == "success":
                 try:
                     logger.info("Analysis successful, preparing to store lab results")
                     new_lab_data = analysis_result.get("analysis", {})
                     
-                    # Get the latest lab results document
                     lab_results_ref = db.collection('users').document(user_id).collection('labResults')\
                         .order_by('uploadDate', direction=firestore.Query.DESCENDING).limit(1)
                     
                     lab_docs = lab_results_ref.get()
                     
                     if len(list(lab_docs)) > 0:
-                        # Update existing document
                         latest_doc = list(lab_docs)[0]
                         existing_data = latest_doc.to_dict()
                         
-                        # Update test results
                         existing_tests = {test.get('name'): test for test in existing_data.get('testResults', [])}
                         new_tests = {test.get('name'): test for test in new_lab_data.get('test_results', [])}
                         
-                        # Merge test results, preferring newer values
                         merged_tests = {**existing_tests, **new_tests}
                         
-                        # Only call ArrayUnion if medical_files is not empty
                         update_data = {
                             'testResults': list(merged_tests.values()),
                             'abnormalValues': new_lab_data.get('abnormal_values', []),
@@ -165,7 +144,6 @@ async def upload_files():
                             'lastUpdated': firestore.SERVER_TIMESTAMP,
                         }
                         
-                        # Only add sourceDocuments if medical_files is not empty
                         if medical_files:
                             update_data['sourceDocuments'] = firestore.ArrayUnion(medical_files)
                         
@@ -173,7 +151,6 @@ async def upload_files():
                         logger.info("Updated existing lab results document")
                         lab_ref = latest_doc.reference
                     else:
-                        # Create new document if none exists
                         lab_result_data = {
                             'uploadDate': firestore.SERVER_TIMESTAMP,
                             'sourceDocuments': medical_files,
@@ -186,7 +163,6 @@ async def upload_files():
                         lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
                         logger.info("Created new lab results document")
                     
-                    # Update the analysis result with the document reference
                     analysis_result["lab_result_id"] = lab_ref.id
                 except Exception as e:
                     logger.error(f"Error storing lab results: {str(e)}")
@@ -234,6 +210,7 @@ def get_lab_results(user_id):
             return jsonify({'error': f'Invalid token: {str(e)}'}), 401
 
         # Get the latest lab results document
+        print("getting lab results for user: ", user_id)
         lab_results_ref = db.collection('users').document(user_id).collection('labResults')\
             .order_by('uploadDate', direction=firestore.Query.DESCENDING).limit(1)
         
@@ -277,24 +254,20 @@ def get_lab_results(user_id):
 @routes_blueprint.route('/recommendations', methods=['POST'])
 def get_recommendations():
     try:
-        # Get authorization header
         authorization = request.headers.get('Authorization')
         if not authorization or not authorization.startswith('Bearer '):
             return jsonify({'error': 'No valid authorization header'}), 401
 
-        # Verify Firebase token
         token = authorization.split(' ')[1]
         try:
             decoded_token = auth.verify_id_token(token)
         except Exception as e:
             return jsonify({'error': f'Invalid token: {str(e)}'}), 401
 
-        # Get abnormal tests from request body
         abnormal_tests = request.json.get('abnormal_tests', [])
         if not abnormal_tests:
             return jsonify({'error': 'No abnormal tests provided'}), 400
 
-        # Create prompt for GPT with all abnormal tests
         system_prompt = """You are a healthcare expert providing recommendations for improving test results. 
         For each test result that is outside normal range, provide specific, actionable recommendations.
         
@@ -319,7 +292,6 @@ def get_recommendations():
         
         ===END TEST==="""
 
-        # Format tests info
         tests_info = []
         for test in abnormal_tests:
             tests_info.append(f"""
@@ -334,7 +306,6 @@ def get_recommendations():
         
         Provide specific, actionable recommendations for each test following the exact format specified."""
 
-        # Get response from GPT
         response = client.chat.completions.create(
             model="gpt-4o-mini",
             messages=[
@@ -346,7 +317,6 @@ def get_recommendations():
         
         response_text = response.choices[0].message.content
         
-        # Process response
         test_sections = response_text.split('===TEST NAME:')
         recommendations_dict = {}
         
@@ -406,12 +376,10 @@ def get_recommendations():
 @routes_blueprint.route('/generate-questions/<user_id>', methods=['GET'])
 def generate_questions(user_id):
     try:
-        # Get authorization header
         authorization = request.headers.get('Authorization')
         if not authorization or not authorization.startswith('Bearer '):
             return jsonify({'error': 'No valid authorization header'}), 401
 
-        # Verify Firebase token
         token = authorization.split(' ')[1]
         try:
             decoded_token = auth.verify_id_token(token)
@@ -420,7 +388,6 @@ def generate_questions(user_id):
         except Exception as e:
             return jsonify({'error': f'Invalid token: {str(e)}'}), 401
 
-        # Get all documents from Firestore
         docs = db.collection('users').document(user_id).collection('documents')\
             .order_by('uploadDate', direction=firestore.Query.DESCENDING).stream()
         
@@ -443,10 +410,8 @@ def generate_questions(user_id):
                 }
             }), 200
 
-        # Combine all medical texts with document separators
         combined_medical_text = "\n\n=== Next Document ===\n\n".join(all_medical_texts)
 
-        # System prompt for GPT
         system_prompt = """You are an expert medical assistant helping patients prepare questions for their healthcare visits. 
         Generate questions from the PATIENT'S PERSPECTIVE based on their medical records. The questions should help patients 
         better understand their condition and get the most out of their healthcare visit.
@@ -483,7 +448,6 @@ def generate_questions(user_id):
             ]
         }"""
 
-        # Get questions from GPT
         questions_response = client.chat.completions.create(
             model="gpt-4o-mini",
             messages=[
