@@ -1,4 +1,4 @@
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, Response
 import logging
 from firebase_admin import firestore, auth
 from openai import OpenAI
@@ -43,7 +43,7 @@ def get_or_create_assistant():
             8. Focus exclusively on helping patients understand their existing medical information
             
             Remember: You are NOT a general information assistant. You are ONLY here to help patients understand their personal medical records.""",
-            model="gpt-4-turbo-preview",
+            model="gpt-4o-mini",
             tools=[{"type": "file_search"}]
 )
             
@@ -161,7 +161,7 @@ def chat_with_assistant(user_id):
             Remember: You are a general health information assistant until the user uploads their medical documents."""
 
             response = client.chat.completions.create(
-                model="gpt-4-turbo-preview",
+                model="gpt-4o-mini",
                 messages=[
                     {"role": "system", "content": system_message},
                     {"role": "user", "content": user_message}
@@ -231,33 +231,40 @@ def chat_with_assistant(user_id):
         
         Remember: You are NOT a general information assistant. You are ONLY here to help this patient understand their personal medical records provided above. For ANY topic not found in these records, politely redirect using natural, varied language."""
 
-        response = client.chat.completions.create(
-            model="gpt-4-turbo-preview",
-            messages=[
-                {"role": "system", "content": system_message},
-                {"role": "user", "content": user_message}
-            ],
-            temperature=0.7
-        )
+        def generate():
+            try:
+                response = client.chat.completions.create(
+                    model="gpt-4o-mini",
+                    messages=[
+                        {"role": "system", "content": system_message},
+                        {"role": "user", "content": user_message}
+                    ],
+                            temperature=0.7,
+                            stream=True  # Enable streaming
+                        )
 
-        assistant_response = response.choices[0].message.content
+                full_response = ""
+                for chunk in response:
+                    if chunk.choices[0].delta.content:
+                        content = chunk.choices[0].delta.content
+                        full_response += content
+                        yield f"data: {content}\n\n"
 
-        chat_doc = {
-            'timestamp': firestore.SERVER_TIMESTAMP,
-            'userMessage': user_message,
-            'assistantResponse': assistant_response,
-            'userId': user_id
-        }
-        
-        db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
+                    # After streaming is complete, save to database
+                chat_doc = {
+                    'timestamp': firestore.SERVER_TIMESTAMP,
+                    'userMessage': user_message,
+                            'assistantResponse': full_response,
+                    'userId': user_id
+                }
+                
+                db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
 
-        return jsonify({
-            'status': 'success',
-            'data': {
-                'response': assistant_response,
-                'timestamp': None
-            }
-        }), 200
+            except Exception as e:
+                logger.error(f"Error in streaming response: {str(e)}")
+                yield f"data: [ERROR] {str(e)}\n\n"
+
+        return Response(generate(), mimetype='text/event-stream')
 
     except Exception as e:
         logger.error(f"Error in chat endpoint: {str(e)}")

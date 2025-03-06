@@ -54,6 +54,47 @@ def fetch_recommendations(abnormal_tests, token):
         logger.error(f"Error getting batch recommendations: {str(e)}")
         return {}
 
+
+# Add this helper function after the existing imports and before the main code
+def process_test_value(value_str, range_str):
+    """Helper function to process test values and determine status"""
+    try:
+        if not value_str.replace('.', '').replace('-', '').isdigit():
+            return None, None, None
+            
+        value = float(value_str.split()[0])
+        
+        # First try the standard min-max range format
+        range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
+        
+        if range_match:
+            min_val = float(range_match.group(1))
+            max_val = float(range_match.group(2))
+            
+            if value < min_val:
+                return value, "LOW", "red"
+            elif value > max_val:
+                return value, "HIGH", "red"
+            return value, "NORMAL", "green"
+            
+        # Check for less than format (<200)
+        less_than_match = re.search(r'<(\d+\.?\d*)', range_str)
+        if less_than_match:
+            max_val = float(less_than_match.group(1))
+            return value, "HIGH" if value >= max_val else "NORMAL", "red" if value >= max_val else "green"
+            
+        # Check for greater than format (>100)
+        greater_than_match = re.search(r'>(\d+\.?\d*)', range_str)
+        if greater_than_match:
+            min_val = float(greater_than_match.group(1))
+            return value, "LOW" if value <= min_val else "NORMAL", "red" if value <= min_val else "green"
+            
+        return value, "UNKNOWN", None
+        
+    except (ValueError, AttributeError):
+        return None, None, None
+
+
 def get_batch_improvement_recommendations(abnormal_tests):
     """Get recommended actions for multiple abnormal test values using API"""
     return fetch_recommendations(abnormal_tests, st.session_state.id_token)
@@ -175,27 +216,10 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
                         for test in test_data:
                             try:
                                 value_str = str(test.get('value', '0')).split()[0]
-                                if value_str.replace('.', '').replace('-', '').isdigit():
-                                    value = float(value_str)
-                                    range_str = test.get('range', '')
-                                    
-                                    if not range_str:
-                                        range_str = "0-100"
-                                    
-                                    range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
-                                    status = "UNKNOWN"
-                                    
-                                    if range_match:
-                                        min_val = float(range_match.group(1))
-                                        max_val = float(range_match.group(2))
-                                        
-                                        if value < min_val:
-                                            status = "LOW"
-                                        elif value > max_val:
-                                            status = "HIGH"
-                                        else:
-                                            status = "NORMAL"
-                                    
+                                range_str = test.get('range', '')
+                                
+                                value, status, _ = process_test_value(value_str, range_str)
+                                if value is not None and status is not None:
                                     table_data.append({
                                         'Test Name': test.get('name', ''),
                                         'Value': f"{value} {test.get('units', '')}",
@@ -323,31 +347,25 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
                     "test_analysis": {}
                 }
                 
-                # Process test data for analysis
+                # Initialize counters before using them
                 high_count = 0
                 low_count = 0
                 normal_count = 0
                 
                 for test in test_data:
                     try:
-                        value = float(test.get('value', '0').split()[0])
+                        value_str = str(test.get('value', '0')).split()[0]
                         range_str = test.get('range', '')
-                        range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
                         
-                        if range_match:
-                            min_val = float(range_match.group(1))
-                            max_val = float(range_match.group(2))
-                            
-                            status = "NORMAL"
-                            if value < min_val:
-                                status = "LOW"
-                                low_count += 1
-                            elif value > max_val:
-                                status = "HIGH"
+                        value, status, _ = process_test_value(value_str, range_str)
+                        if value is not None and status is not None:
+                            if status == "HIGH":
                                 high_count += 1
+                            elif status == "LOW":
+                                low_count += 1
                             else:
                                 normal_count += 1
-                            
+                                
                             fallback_analysis["test_analysis"][test.get('name', '')] = {
                                 "status": status,
                                 "analysis": f"Value is {status.lower()} compared to reference range",
@@ -379,10 +397,7 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
                                 value = float(value_str)
                                 range_str = test.get('range', '')
                                 
-                                # Use same logic as graph view - default range if none provided
-                                if not range_str:
-                                    range_str = "0-100"
-                                
+                                # First try the standard min-max range format
                                 range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
                                 
                                 if range_match:
@@ -396,8 +411,20 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
                                     else:
                                         normal_count += 1
                                 else:
-                                    normal_count += 1  # Default to normal if range format is invalid
-                                
+                                    # Check for less than format (<200)
+                                    less_than_match = re.search(r'<(\d+\.?\d*)', range_str)
+                                    if less_than_match:
+                                        max_val = float(less_than_match.group(1))
+                                        normal_count += 1
+                                    else:
+                                        # Check for greater than format (>100)
+                                        greater_than_match = re.search(r'>(\d+\.?\d*)', range_str)
+                                        if greater_than_match:
+                                            min_val = float(greater_than_match.group(1))
+                                            normal_count += 1
+                                        else:
+                                            # If no valid range format is found, mark as unknown
+                                            normal_count += 1
                         except (ValueError, AttributeError) as e:
                             logger.error(f"Error processing test for summary: {test.get('name', 'Unknown')} - {str(e)}")
                             continue
@@ -416,18 +443,107 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
                 
                 with trends_tab:
                     st.markdown("### Health Trends")
-                    st.info("Trend analysis will be available once you have multiple test results over time.")
-                    st.markdown("""
-                    To track your health trends:
-                    1. Upload new lab results regularly
-                    2. Follow the recommended actions
-                    3. Monitor changes in your test values
-                    """)
                     
+                    try:
+                        # Create data for bar chart
+                        trend_data = []
+                        for test in test_data:
+                            try:
+                                value_str = str(test.get('value', '0')).split()[0]
+                                if value_str.replace('.', '').replace('-', '').isdigit():
+                                    value = float(value_str)
+                                    range_str = test.get('range', '')
+                                    
+                                    # First try the standard min-max range format
+                                    range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
+                                    
+                                    if range_match:
+                                        min_val = float(range_match.group(1))
+                                        max_val = float(range_match.group(2))
+                                        
+                                        # Determine status and color
+                                        if value < min_val:
+                                            status = "Below Range"
+                                            color = 'red'
+                                        elif value > max_val:
+                                            status = "Above Range"
+                                            color = 'red'
+                                        else:
+                                            status = "Within Range"
+                                            color = 'green'
+                                        
+                                        trend_data.append({
+                                            'name': test.get('name', ''),
+                                            'value': value,
+                                            'min': min_val,
+                                            'max': max_val,
+                                            'units': test.get('units', ''),
+                                            'status': status,
+                                            'color': color
+                                        })
+                            except (ValueError, AttributeError) as e:
+                                continue
+                        
+                        if trend_data:
+                            # Create bar chart using plotly
+                            fig = go.Figure()
+                            
+                            # Add bars for current values
+                            fig.add_trace(go.Bar(
+                                name='Current Value',
+                                x=[t['name'] for t in trend_data],
+                                y=[t['value'] for t in trend_data],
+                                marker_color=[t['color'] for t in trend_data],
+                                text=[f"{t['value']} {t['units']}<br>{t['status']}" for t in trend_data],
+                                hovertemplate="<b>%{x}</b><br>" +
+                                            "Value: %{text}<br>" +
+                                            "Range: %{customdata[0]} - %{customdata[1]}<br>" +
+                                            "<extra></extra>",
+                                customdata=[[t['min'], t['max']] for t in trend_data]
+                            ))
+                            
+                            # Update layout
+                            fig.update_layout(
+                                title="Test Values vs Normal Ranges",
+                                height=400,
+                                showlegend=False,
+                                xaxis=dict(
+                                    title="",
+                                    tickangle=45,
+                                    gridcolor='rgba(128, 128, 128, 0.2)',
+                                ),
+                                yaxis=dict(
+                                    title="Value",
+                                    gridcolor='rgba(128, 128, 128, 0.2)',
+                                    zeroline=True,
+                                    zerolinecolor='rgba(128, 128, 128, 0.2)',
+                                ),
+                                plot_bgcolor='white',
+                                paper_bgcolor='white',
+                                margin=dict(l=50, r=50, t=50, b=100)
+                            )
+                            
+                            # Display the chart
+                            st.plotly_chart(fig, use_container_width=True)
+                            
+                            # Add a brief explanation
+                            st.markdown("""
+                            **Chart Explanation:**
+                            - Green bars indicate values within normal range
+                            - Red bars indicate values outside normal range
+                            - Hover over bars to see exact values and ranges
+                            """)
+                        else:
+                            st.info("No numeric test results available for trend analysis.")
+                            
+                    except Exception as e:
+                        logger.error(f"Error creating trend chart: {str(e)}")
+                        st.error("Error creating trend analysis. Please try again later.")
+            
             except Exception as e:
                 logger.error(f"Error in health impact analysis: {str(e)}")
                 st.error("An error occurred while analyzing your health data. Please check the Test Improvement Recommendations section below for detailed recommendations.")
-                
+                    
     except Exception as e:
         logger.error(f"Error loading analytics: {str(e)}")
         st.error(f"Error loading analytics: {str(e)}")
@@ -444,6 +560,8 @@ if test_data:
         try:
             value = str(test.get('value', '0'))
             range_str = test.get('range', '')
+            
+            # First try the standard min-max range format
             range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
             
             if range_match:
@@ -554,3 +672,4 @@ if test_data:
                         """)
     else:
         st.info("All your test results are within normal ranges. Keep up the good work!")
+

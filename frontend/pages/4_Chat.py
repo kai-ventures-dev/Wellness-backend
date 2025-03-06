@@ -40,7 +40,7 @@ def fetch_chat_history(user_id, token):
         return []
 
 def send_message(user_id, message, token):
-    """Send message to chat API"""
+    """Send message to chat API with streaming support"""
     try:
         headers = {
             'Authorization': f'Bearer {token}',
@@ -51,7 +51,6 @@ def send_message(user_id, message, token):
         docs = db.collection('users').document(user_id).collection('documents').limit(1).get()
         has_documents = len(list(docs)) > 0
         
-        # Add a flag to indicate if this is a no-documents scenario
         payload = {
             'message': message,
             'has_documents': has_documents
@@ -60,12 +59,12 @@ def send_message(user_id, message, token):
         response = requests.post(
             f"{API_URL}/api/chat/chat/{user_id}",
             headers=headers,
-            json=payload
+            json=payload,
+            stream=True  # Enable streaming
         )
         
         if response.status_code == 200:
-            print(response.json().get('data', {}).get('response'))
-            return response.json().get('data', {}).get('response')
+            return response
         return None
     except Exception as e:
         logger.error(f"Error sending message: {str(e)}")
@@ -143,6 +142,19 @@ st.markdown("""
             color: #6c757d;
             margin-top: 0.5rem;
             text-align: right;
+        }
+
+        @keyframes typing {
+            0% { content: ''; }
+            25% { content: '.'; }
+            50% { content: '..'; }
+            75% { content: '...'; }
+            100% { content: ''; }
+        }
+
+        .typing-indicator::after {
+            content: '';
+            animation: typing 1.5s infinite;
         }
     </style>
     """, unsafe_allow_html=True)
@@ -240,7 +252,7 @@ How can I help you with your health questions today?""",
 else:
     st.warning("Please log in to use the chat feature.")
 
-# Chat input
+# Chat input 
 if 'authentication_status' in st.session_state and st.session_state.authentication_status:
     message = st.chat_input("Type your health-related question here...")
     if message:
@@ -252,33 +264,53 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
         </div>
         """, unsafe_allow_html=True)
 
-        with st.spinner("Getting response..."):
-            api_history = [
-                {
-                    'isUser': True,
-                    'content': msg['userMessage']
-                } if 'userMessage' in msg else {
-                    'isUser': False,
-                    'content': msg['assistantResponse']
-                }
-                for msg in st.session_state.chat_messages[-5:]
-            ]
+        # Create a placeholder for the assistant's response
+        response_placeholder = st.empty()
+        full_response = ""
 
-            response = send_message(
+        # Show typing indicator
+        loading_container = st.empty()
+        loading_container.markdown('<div class="typing-indicator">Generating</div>', unsafe_allow_html=True)
+
+        response = send_message(
             st.session_state.user_id,
             message,
             st.session_state.id_token
         )
 
-            if response:
-                st.markdown(f"""
-                <div class="chat-message assistant-message">
-                    <div class="message-content">{response}</div>
-                    <div class="message-timestamp">Just now</div>
-                </div>
-                """, unsafe_allow_html=True)
-
+        if response:
+            try:
+                # Clear the loading message before starting to show the response
+                loading_container.empty()
+                
+                for line in response.iter_lines():
+                    if line:
+                        line = line.decode('utf-8')
+                        if line.startswith('data: '):
+                            content = line[6:]  # Remove 'data: ' prefix
+                            if content.startswith('[ERROR]'):
+                                st.error(content[7:])
+                                break
+                            full_response += content
+                            # Update the placeholder with the accumulated response
+                            response_placeholder.markdown(f"""
+                            <div class="chat-message assistant-message">
+                                <div class="message-content">{full_response}</div>
+                                <div class="message-timestamp">Just now</div>
+                            </div>
+                            """, unsafe_allow_html=True)
+                
+                # After streaming is complete, update the chat history
+                if 'chat_messages' in st.session_state:
+                    st.session_state.chat_messages.append({
+                        'userMessage': message,
+                        'assistantResponse': full_response,
+                        'timestamp': 'Just now'
+                    })
                 fetch_chat_history.clear()
-                # st.rerun()
-            else:
-                st.error("Failed to get response. Please try again.")
+                st.rerun()
+            except Exception as e:
+                logger.error(f"Error processing stream: {str(e)}")
+                st.error("Error processing response. Please try again.")
+        else:
+            st.error("Failed to get response. Please try again.")
