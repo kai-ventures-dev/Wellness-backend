@@ -41,14 +41,15 @@ def signup():
                 'lastName': data['lastName'],
                 'email': data['email'],
                 'createdAt': datetime.now(),
-                'lastLogin': datetime.now()
+                'lastLogin': datetime.now(),
+                'emailVerified': False
             }
             
             db.collection('users').document(user['localId']).set(user_data)
             
             return jsonify({
                 'status': 'success',
-                'message': 'Account created successfully',
+                'message': 'Account created successfully. Please verify your email.',
                 'user': {
                     'uid': user['localId'],
                     'email': user['email'],
@@ -191,6 +192,17 @@ def login():
                 data['password']
             )
 
+            # Check email verification status
+            user_info = auth_instance.get_account_info(user['idToken'])
+            email_verified = user_info['users'][0]['emailVerified']
+
+            if not email_verified:
+                return jsonify({
+                    'status': 'error',
+                    'message': 'Email not verified',
+                    'details': 'Please verify your email before logging in'
+                }), 403
+
             logger.info(f"Firebase authentication successful for user: {user['localId']}")
             
             user_doc = db.collection('users').document(user['localId']).get()
@@ -203,6 +215,11 @@ def login():
                 }), 404
                 
             user_data = user_doc.to_dict()
+            
+            # Update email verification status in database
+            db.collection('users').document(user['localId']).update({
+                'emailVerified': True
+            })
             
             return jsonify({
                 'status': 'success',
@@ -254,6 +271,7 @@ def reset_password():
             }), 400
             
         try:
+            # This sends a password reset link, not the new password
             auth_instance.send_password_reset_email(data['email'])
             
             return jsonify({

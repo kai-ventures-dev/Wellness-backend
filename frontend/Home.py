@@ -146,13 +146,16 @@ def signup():
             )
 
             if response.status_code == 201:
-                st.success("Account created successfully!")
-                st.session_state.show_login = True
+                st.success("Account created successfully! Please check your email for verification.")
+                # Store email for verification resend
+                st.session_state.verification_email = st.session_state.new_email
+                st.session_state.temp_password = st.session_state.new_password
+                st.session_state.show_verification_status = True
+                st.rerun()
             else:
                 error_data = response.json()
                 error_message = error_data.get('message', '').lower()
                 
-                # More descriptive error messages
                 if 'email already exists' in error_message:
                     st.error("An account with this email already exists. Please use a different email or try logging in.")
                 elif 'invalid email' in error_message:
@@ -167,7 +170,7 @@ def signup():
             logger.error(f"Signup error: {str(e)}")
 
 def login():
-    """Handle login process with verification check"""
+    """Handle login process"""
     try:
         response = requests.post(
             "http://localhost:8080/api/auth/login",
@@ -179,8 +182,6 @@ def login():
 
         if response.status_code == 200:
             data = response.json()
-            
-            # Store user info in session state
             st.session_state.user = data['user']
             st.session_state.user_id = data['user']['uid']
             st.session_state.id_token = data['user']['idToken']
@@ -190,19 +191,21 @@ def login():
                 'email': data['user']['email']
             }
             st.session_state.authentication_status = True
-            
             return True
         else:
             error_data = response.json()
-            error_message = error_data.get('message', '')
+            error_message = error_data.get('message', '').lower()
             
-            # More descriptive error messages
-            if 'invalid credentials' in error_message.lower():
+            if 'email not verified' in error_message:
+                st.error("Please verify your email before logging in.")
+                st.session_state.verification_email = st.session_state.email
+                st.session_state.temp_password = st.session_state.password
+                st.session_state.show_verification_status = True
+                st.rerun()
+            elif 'invalid credentials' in error_message:
                 st.error("Incorrect email or password. Please try again.")
-            elif 'user not found' in error_message.lower():
+            elif 'user not found' in error_message:
                 st.error("No account found with this email. Please sign up first.")
-            elif 'not verified' in error_message.lower():
-                st.error("Please verify your email before logging in. Check your inbox for the verification link.")
             else:
                 st.error("Unable to log in. Please check your credentials and try again.")
             return False
