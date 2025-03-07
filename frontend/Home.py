@@ -189,7 +189,7 @@ def login():
             
             # Set session expiry (e.g., 1 hour from login)
             st.session_state.login_time = datetime.now()
-            st.session_state.session_expiry = datetime.now() + timedelta(minutes=2)
+            st.session_state.session_expiry = datetime.now() + timedelta(hours=1) 
             
             st.session_state.user = data['user']
             st.session_state.user_id = data['user']['uid']
@@ -231,7 +231,7 @@ def resend_verification():
             "http://localhost:8080/api/auth/signup/resend-verification",
             json={
                 "email": st.session_state.verification_email,
-                "password": st.session_state.temp_password  # Use the stored temporary password
+                "password": st.session_state.temp_password
             }
         )
         
