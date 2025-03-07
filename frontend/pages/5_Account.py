@@ -4,6 +4,7 @@ import firebase_admin
 from firebase_admin import firestore
 import os
 import logging
+from datetime import datetime
 
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
@@ -106,4 +107,24 @@ if st.session_state.user_info:
     st.markdown('</div>', unsafe_allow_html=True)
 
 else:
-    st.error("Unable to load user information. Please try logging in again.") 
+    st.error("Unable to load user information. Please try logging in again.")
+
+def check_session_expired():
+    """Check if the user session has expired"""
+    if st.session_state.authentication_status:
+        if st.session_state.session_expiry and datetime.now() > st.session_state.session_expiry:
+            # Session expired, clear session state
+            st.session_state.user = None
+            st.session_state.authentication_status = None
+            st.session_state.user_info = None
+            st.session_state.login_time = None
+            st.session_state.session_expiry = None
+            st.session_state.id_token = None
+            st.warning("Your session has expired. Please log in again.")
+            if st.button("Go to Login"):
+                st.switch_page("Home.py")
+            st.stop()
+    return False
+
+if check_session_expired():
+    st.stop() 

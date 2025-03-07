@@ -11,6 +11,23 @@ logger = logging.getLogger(__name__)
 # API Configuration
 API_URL = "http://localhost:8080"  # Flask backend URL
 
+def check_session_expired():
+    """Check if the user session has expired"""
+    if st.session_state.authentication_status:
+        if st.session_state.session_expiry and datetime.now() > st.session_state.session_expiry:
+            # Session expired, clear session state
+            st.session_state.user = None
+            st.session_state.authentication_status = None
+            st.session_state.user_info = None
+            st.session_state.login_time = None
+            st.session_state.session_expiry = None
+            st.session_state.id_token = None
+            st.warning("Your session has expired. Please log in again.")
+            if st.button("Go to Login"):
+                st.switch_page("Home.py")
+            st.stop()
+    return False
+
 @st.cache_data(ttl=3600, show_spinner=False)  # Cache for 1 hour
 def fetch_questions(user_id, token):
     """Fetch and cache questions from API"""
@@ -59,6 +76,9 @@ st.markdown("""
         }
     </style>
     """, unsafe_allow_html=True)
+
+if check_session_expired():
+    st.stop()
 
 def get_priority_order(priority):
     """Helper function to convert priority to numeric value for sorting"""

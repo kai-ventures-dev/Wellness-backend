@@ -16,10 +16,30 @@ API_URL = "http://localhost:8080"  # Flask backend URL
 # Initialize OpenAI client
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
+def check_session_expired():
+    """Check if the user session has expired"""
+    if st.session_state.authentication_status:
+        if st.session_state.session_expiry and datetime.now() > st.session_state.session_expiry:
+            # Session expired, clear session state
+            st.session_state.user = None
+            st.session_state.authentication_status = None
+            st.session_state.user_info = None
+            st.session_state.login_time = None
+            st.session_state.session_expiry = None
+            st.session_state.id_token = None
+            st.warning("Your session has expired. Please log in again.")
+            if st.button("Go to Login"):
+                st.switch_page("Home.py")
+            st.stop()
+    return False
+
 @st.cache_data(ttl=3600, show_spinner=False)  # Cache for 1 hour
 def fetch_lab_results(user_id, token):
     """Fetch and cache lab results from API"""
     try:
+        if check_session_expired():
+            return None
+            
         headers = {
             'Authorization': f'Bearer {token}'
         }
@@ -27,6 +47,12 @@ def fetch_lab_results(user_id, token):
             f"{API_URL}/api/lab-results/{user_id}",
             headers=headers
         )
+        if response.status_code == 401:  # Unauthorized - token expired
+            st.session_state.authentication_status = None
+            st.warning("Your session has expired. Please log in again.")
+            if st.button("Go to Login"):
+                st.switch_page("Home.py")
+            return None
         if response.status_code == 200:
             return response.json()
         return None

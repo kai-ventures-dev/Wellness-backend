@@ -55,7 +55,6 @@ st.markdown("""
     </style>
     """, unsafe_allow_html=True)
 
-
 # Add logout button to sidebar
 with st.sidebar:
     if st.session_state.authentication_status:
@@ -390,4 +389,35 @@ with impact_tab:
             st.error(f"Error generating impact analysis: {str(e)}")
             logger.error(f"Error in impact analysis: {str(e)}")
     else:
-        st.info("Click the button above to generate an analysis of how your activities are impacting your health markers.") 
+        st.info("Click the button above to generate an analysis of how your activities are impacting your health markers.")
+
+def check_session_expired():
+    """Check if the user session has expired"""
+    if st.session_state.authentication_status:
+        if st.session_state.session_expiry and datetime.now() > st.session_state.session_expiry:
+            # Session expired, clear session state
+            st.session_state.user = None
+            st.session_state.authentication_status = None
+            st.session_state.user_info = None
+            st.session_state.login_time = None
+            st.session_state.session_expiry = None
+            st.session_state.id_token = None
+            st.warning("Your session has expired. Please log in again.")
+            if st.button("Go to Login"):
+                st.switch_page("Home.py")
+            st.stop()
+    return False
+
+if check_session_expired():
+    st.stop()
+
+def save_activity(activity_data):
+    try:
+        if check_session_expired():
+            return None
+            
+        headers = {
+            'Authorization': f'Bearer {st.session_state.id_token}',
+            'Content-Type': 'application/json'
+        }
+        # Rest of the function... 
