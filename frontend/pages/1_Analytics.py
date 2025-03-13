@@ -86,26 +86,57 @@ def fetch_lab_results(user_id, token):
         logger.error(f"Error fetching lab results: {str(e)}")
         return None
 
+# Initialize session state variables for custom prompts if they don't exist
+if 'wellness_goal_prompt' not in st.session_state:
+    st.session_state.wellness_goal_prompt = ""
+if 'show_wellness_prompt_input' not in st.session_state:
+    st.session_state.show_wellness_prompt_input = False
+if 'wellness_prompt_success' not in st.session_state:
+    st.session_state.wellness_prompt_success = False
+
+def toggle_wellness_prompt_input():
+    st.session_state.show_wellness_prompt_input = not st.session_state.show_wellness_prompt_input
+    st.session_state.wellness_prompt_success = False
+
+def cancel_wellness_prompt():
+    st.session_state.show_wellness_prompt_input = False
+    st.session_state.wellness_prompt_success = False
+
+def save_wellness_prompt():
+    st.session_state.wellness_prompt_success = True
+    st.session_state.show_wellness_prompt_input = False
+
 @st.cache_data(ttl=3600, show_spinner=False)  # Cache for 1 hour
 def fetch_recommendations(abnormal_tests, token):
     """Fetch and cache recommendations from API"""
     try:
-        headers = {
-            'Authorization': f'Bearer {token}',
-            'Content-Type': 'application/json'
+        # Prepare request data
+        request_data = {
+            "abnormal_tests": abnormal_tests
         }
+        
+        # Add custom prompt if available
+        if st.session_state.wellness_goal_prompt:
+            request_data["custom_prompt"] = st.session_state.wellness_goal_prompt
+            
+        # Make API call
         response = requests.post(
             f"{API_URL}/api/recommendations",
-            headers=headers,
-            json={'abnormal_tests': abnormal_tests}
+            headers={
+                'Authorization': f'Bearer {token}'
+            },
+            json=request_data
         )
+        
         if response.status_code == 200:
-            return response.json()['data']
-        return {}
+            result = response.json()
+            return result.get('data', {})
+        else:
+            logger.error(f"Error response: {response.text}")
+            return {}
     except Exception as e:
         logger.error(f"Error getting batch recommendations: {str(e)}")
         return {}
-
 
 # Add this helper function after the existing imports and before the main code
 def process_test_value(value_str, range_str):
@@ -146,9 +177,8 @@ def process_test_value(value_str, range_str):
     except (ValueError, AttributeError):
         return None, None, None
 
-
 def get_batch_improvement_recommendations(abnormal_tests):
-    """Get recommended actions for multiple abnormal test values using API"""
+    """Get improvement recommendations for all abnormal tests in one call"""
     return fetch_recommendations(abnormal_tests, st.session_state.id_token)
 
 # Initialize logger
@@ -603,7 +633,44 @@ else:
     st.warning("Please log in to view analytics.")
 
 # Improvement Recommendations Section
-st.subheader("Wellness Goal Suggestions")
+st.header("Test Improvement Recommendations")
+
+# Add custom prompt functionality
+col1, col2 = st.columns([3, 1])
+with col1:
+    st.write("Get personalized recommendations for improving your test results.")
+with col2:
+    # Show success message if prompt was just saved
+    if st.session_state.wellness_prompt_success:
+        st.success("Custom prompt saved!")
+
+    # Button to show/hide custom prompt input
+    if not st.session_state.show_wellness_prompt_input:
+        button_text = "Customize Recommendations"
+        if st.session_state.wellness_goal_prompt:
+            button_text = "Edit Custom Prompt ✓"
+        st.button(button_text, key="wellness_prompt_button", on_click=toggle_wellness_prompt_input)
+
+# Show custom prompt input if toggled
+if st.session_state.show_wellness_prompt_input:
+    with st.container():
+        st.write("Customize how the AI generates wellness goal recommendations:")
+        st.session_state.wellness_goal_prompt = st.text_area(
+            "Custom Wellness Goal Prompt", 
+            value=st.session_state.wellness_goal_prompt,
+            height=150,
+            key="wellness_goal_prompt_input",
+            help="Enter a custom prompt to guide the AI in generating wellness goal recommendations."
+        )
+        col1, col2 = st.columns([1, 5])
+        with col1:
+            st.button("Save Prompt", key="save_wellness_prompt", on_click=save_wellness_prompt)
+        with col2:
+            st.button("Cancel", key="cancel_wellness_prompt", on_click=cancel_wellness_prompt)
+
+# Display custom prompt indicator if active
+if st.session_state.wellness_goal_prompt and not st.session_state.show_wellness_prompt_input:
+    st.info("Using custom prompt for recommendations")
 
 if test_data:
     # Collect all abnormal tests first

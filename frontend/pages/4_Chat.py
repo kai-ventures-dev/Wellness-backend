@@ -82,26 +82,45 @@ def fetch_chat_history(user_id, token):
         logger.error(f"Error fetching chat history: {str(e)}")
         return []
 
-def send_message(user_id, message, token):
-    """Send message to chat API with streaming support"""
+# Initialize session state variables for custom prompts if they don't exist
+if 'chat_prompt' not in st.session_state:
+    st.session_state.chat_prompt = ""
+if 'show_chat_prompt_input' not in st.session_state:
+    st.session_state.show_chat_prompt_input = False
+if 'chat_prompt_success' not in st.session_state:
+    st.session_state.chat_prompt_success = False
+
+def toggle_chat_prompt_input():
+    st.session_state.show_chat_prompt_input = not st.session_state.show_chat_prompt_input
+    st.session_state.chat_prompt_success = False
+
+def cancel_chat_prompt():
+    st.session_state.show_chat_prompt_input = False
+    st.session_state.chat_prompt_success = False
+
+def save_chat_prompt():
+    st.session_state.chat_prompt_success = True
+    st.session_state.show_chat_prompt_input = False
+
+def send_message(message, user_id, token, has_documents=True):
+    """Send message to chat API"""
     try:
-        # Check session before making API call
-        if check_session_expired():
+        if not token:
+            st.error("Session expired. Please log in again.")
             return None
             
         headers = {
-            'Authorization': f'Bearer {token}',
-            'Content-Type': 'application/json'
+            'Authorization': f'Bearer {token}'
         }
-        
-        # Check if user has documents
-        docs = db.collection('users').document(user_id).collection('documents').limit(1).get()
-        has_documents = len(list(docs)) > 0
         
         payload = {
             'message': message,
             'has_documents': has_documents
         }
+        
+        # Add custom prompt if available
+        if st.session_state.chat_prompt:
+            payload['custom_prompt'] = st.session_state.chat_prompt
         
         response = requests.post(
             f"{API_URL}/api/chat/chat/{user_id}",
@@ -123,7 +142,6 @@ def send_message(user_id, message, token):
     except Exception as e:
         logger.error(f"Error sending message: {str(e)}")
         return None
-    
 
 def clear_chat_history(user_id, token):
     """Clear chat history via API"""
@@ -230,6 +248,43 @@ with st.sidebar:
 # Header section with title and buttons
 st.title("💬 Health Assistant Chat")
 
+# Add custom prompt functionality
+col1, col2 = st.columns([3, 1])
+with col1:
+    st.write("Chat with your AI health assistant about your medical records.")
+with col2:
+    # Show success message if prompt was just saved
+    if st.session_state.chat_prompt_success:
+        st.success("Custom prompt saved!")
+
+    # Button to show/hide custom prompt input
+    if not st.session_state.show_chat_prompt_input:
+        button_text = "Add Custom Prompt"
+        if st.session_state.chat_prompt:
+            button_text = "Edit Custom Prompt ✓"
+        st.button(button_text, key="chat_prompt_button", on_click=toggle_chat_prompt_input)
+
+# Show custom prompt input if toggled
+if st.session_state.show_chat_prompt_input:
+    with st.container():
+        st.write("Customize how the AI health assistant responds to your questions:")
+        st.session_state.chat_prompt = st.text_area(
+            "Custom Chat Assistant Prompt", 
+            value=st.session_state.chat_prompt,
+            height=150,
+            key="chat_prompt_input",
+            help="Enter a custom prompt to guide the AI in responding to your health questions."
+        )
+        col1, col2 = st.columns([1, 5])
+        with col1:
+            st.button("Save Prompt", key="save_chat_prompt", on_click=save_chat_prompt)
+        with col2:
+            st.button("Cancel", key="cancel_chat_prompt", on_click=cancel_chat_prompt)
+
+# Display custom prompt indicator if active
+if st.session_state.chat_prompt and not st.session_state.show_chat_prompt_input:
+    st.info("Using custom prompt for chat assistant")
+
 # Create a cleaner button layout
 col1, col2, col3 = st.columns([4, 1, 1])
 with col2:
@@ -331,8 +386,8 @@ if 'authentication_status' in st.session_state and st.session_state.authenticati
         loading_container.markdown('<div class="typing-indicator">Generating</div>', unsafe_allow_html=True)
 
         response = send_message(
-            st.session_state.user_id,
             message,
+            st.session_state.user_id,
             st.session_state.id_token
         )
 

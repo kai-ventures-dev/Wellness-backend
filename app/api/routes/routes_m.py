@@ -45,6 +45,12 @@ async def upload_files():
         if 'files' not in request.files:
             return jsonify({"error": "No files uploaded"}), 400
 
+        # Get custom prompt if provided
+        custom_prompt = None
+        if request.form and 'custom_prompt' in request.form:
+            custom_prompt = request.form.get('custom_prompt')
+            logger.info(f"Custom prompt received: {custom_prompt[:50]}...")
+
         files = request.files.getlist('files')
         response_data["total_files"] = len(files)
 
@@ -114,7 +120,7 @@ async def upload_files():
             logger.info("Medical data found, starting analysis")
             merged_text = "\n\n=== Next Document ===\n\n".join(combined_text)
             logger.info("Calling lab_analyzer.analyze_text")
-            analysis_result = lab_analyzer.analyze_text(merged_text)
+            analysis_result = lab_analyzer.analyze_text(merged_text, custom_prompt=custom_prompt)
             logger.info(f"Analysis result received: {analysis_result}")
             
             if analysis_result.get("status") == "success":

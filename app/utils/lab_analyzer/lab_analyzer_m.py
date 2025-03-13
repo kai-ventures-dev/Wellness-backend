@@ -133,17 +133,33 @@ class LabAnalyzer:
             "other": other_content
         }
 
-    def analyze_text(self, content: Union[str, List[Dict]]) -> Dict:
+    def analyze_text(self, content: Union[str, List[Dict]], custom_prompt: str = None) -> Dict:
         """
         Analyze lab results and medical images using LangChain with GPT-4
         Returns structured format for easier UI parsing
+        
+        Args:
+            content: The text content to analyze
+            custom_prompt: Optional custom prompt to use instead of the default
         """
         try:
             print("\n=== Starting Analysis ===")
             
             if isinstance(content, str):
                 print("Processing string content...")
-                result = self.lab_chain.invoke({"text": content})
+                if custom_prompt:
+                    print("Using custom prompt for analysis")
+                    # Create a temporary prompt template with the custom prompt
+                    custom_template = custom_prompt + """
+                    Given text to analyze:
+                    {text}
+                    """
+                    custom_prompt_template = ChatPromptTemplate.from_template(custom_template)
+                    custom_chain = custom_prompt_template | self.chat_model | StrOutputParser()
+                    result = custom_chain.invoke({"text": content})
+                else:
+                    print("Using default prompt for analysis")
+                    result = self.lab_chain.invoke({"text": content})
                 print("GPT response received")
                 print("result: ", result)
             else:

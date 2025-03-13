@@ -54,6 +54,26 @@ def check_session_expired():
         st.stop()
     return False
 
+# Initialize session state variables for custom prompts if they don't exist
+if 'questions_prompt' not in st.session_state:
+    st.session_state.questions_prompt = ""
+if 'show_questions_prompt_input' not in st.session_state:
+    st.session_state.show_questions_prompt_input = False
+if 'questions_prompt_success' not in st.session_state:
+    st.session_state.questions_prompt_success = False
+
+def toggle_questions_prompt_input():
+    st.session_state.show_questions_prompt_input = not st.session_state.show_questions_prompt_input
+    st.session_state.questions_prompt_success = False
+
+def cancel_questions_prompt():
+    st.session_state.show_questions_prompt_input = False
+    st.session_state.questions_prompt_success = False
+
+def save_questions_prompt():
+    st.session_state.questions_prompt_success = True
+    st.session_state.show_questions_prompt_input = False
+
 @st.cache_data(ttl=3600, show_spinner=False)  # Cache for 1 hour
 def fetch_questions(user_id, token):
     """Fetch and cache questions from API"""
@@ -61,9 +81,16 @@ def fetch_questions(user_id, token):
         headers = {
             'Authorization': f'Bearer {token}'
         }
+        
+        # Add custom prompt if available
+        params = {}
+        if st.session_state.questions_prompt:
+            params["custom_prompt"] = st.session_state.questions_prompt
+            
         response = requests.get(
             f"{API_URL}/api/generate-questions/{user_id}",
-            headers=headers
+            headers=headers,
+            params=params
         )
         if response.status_code == 200:
             return response.json()
@@ -119,6 +146,43 @@ def display_questions():
 
         # First show the title
         st.title("📋 Questions to Ask Your Healthcare Provider")
+
+        # Add custom prompt functionality
+        col1, col2 = st.columns([3, 1])
+        with col1:
+            st.write("Generate personalized questions based on your medical documents.")
+        with col2:
+            # Show success message if prompt was just saved
+            if st.session_state.questions_prompt_success:
+                st.success("Custom prompt saved!")
+
+            # Button to show/hide custom prompt input
+            if not st.session_state.show_questions_prompt_input:
+                button_text = "Add Custom Prompt"
+                if st.session_state.questions_prompt:
+                    button_text = "Edit Custom Prompt ✓"
+                st.button(button_text, key="questions_prompt_button", on_click=toggle_questions_prompt_input)
+
+        # Show custom prompt input if toggled
+        if st.session_state.show_questions_prompt_input:
+            with st.container():
+                st.write("Customize how the AI generates questions for your healthcare provider:")
+                st.session_state.questions_prompt = st.text_area(
+                    "Custom Questions Prompt", 
+                    value=st.session_state.questions_prompt,
+                    height=150,
+                    key="questions_prompt_input",
+                    help="Enter a custom prompt to guide the AI in generating questions."
+                )
+                col1, col2 = st.columns([1, 5])
+                with col1:
+                    st.button("Save Prompt", key="save_questions_prompt", on_click=save_questions_prompt)
+                with col2:
+                    st.button("Cancel", key="cancel_questions_prompt", on_click=cancel_questions_prompt)
+
+        # Display custom prompt indicator if active
+        if st.session_state.questions_prompt and not st.session_state.show_questions_prompt_input:
+            st.info("Using custom prompt for question generation")
 
         # Then show the refresh button in a smaller column
         col1, col2, col3 = st.columns([2, 1, 2])

@@ -378,13 +378,74 @@ def main():
         
         # File Upload Section
         st.subheader("Upload Medical Files")
+
+        # Initialize custom prompt session state variables if they don't exist
+        if 'lab_analyzer_prompt' not in st.session_state:
+            st.session_state.lab_analyzer_prompt = ""
+        if 'show_prompt_input' not in st.session_state:
+            st.session_state.show_prompt_input = False
+        if 'prompt_success' not in st.session_state:
+            st.session_state.prompt_success = False
+
+        # Function to toggle prompt input visibility
+        def toggle_prompt_input():
+            st.session_state.show_prompt_input = not st.session_state.show_prompt_input
+            st.session_state.prompt_success = False
+            
+        # Function to cancel and clear the prompt
+        def cancel_prompt():
+            st.session_state.show_prompt_input = False
+            # Only clear if we're canceling, not if we're opening the input
+            if st.session_state.show_prompt_input == False:
+                st.session_state.lab_analyzer_prompt = ""
+            st.session_state.prompt_success = False
+
+        # Function to save prompt and show success message
+        def save_prompt():
+            st.session_state.prompt_success = True
+            st.session_state.show_prompt_input = False
+
+        # Show success message if prompt was just saved
+        if st.session_state.prompt_success:
+            st.success("Custom prompt saved successfully! It will be used when processing files.")
+
+        # Button to show/hide custom prompt input
+        if not st.session_state.show_prompt_input:
+            button_text = "Add Custom Lab Analyzer Prompt"
+            if st.session_state.lab_analyzer_prompt:
+                button_text = "Edit Custom Lab Analyzer Prompt ✓"
+            st.button(button_text, on_click=toggle_prompt_input)
+        else:
+            # Custom prompt input section
+            with st.container():
+                st.write("Customize how the AI analyzes your medical documents:")
+                st.session_state.lab_analyzer_prompt = st.text_area(
+                    "Custom Lab Analyzer Prompt", 
+                    value=st.session_state.lab_analyzer_prompt,
+                    height=150,
+                    help="Enter a custom prompt to guide the AI in analyzing your medical documents."
+                )
+                col1, col2 = st.columns([1, 5])
+                with col1:
+                    st.button("Save Prompt", on_click=save_prompt)
+                with col2:
+                    st.button("Cancel", on_click=cancel_prompt)
+
         uploaded_files = st.file_uploader(
-            "Choose files", 
+            "Choose PDF, PNG, JPG, or JPEG files",
+            type=["pdf", "png", "jpg", "jpeg"],
             accept_multiple_files=True,
-            type=['pdf', 'png', 'jpg', 'jpeg']
+            help="Upload your medical documents to get personalized insights."
         )
+
+        col1, col2 = st.columns([1, 2])
+        with col1:
+            process_button = st.button("Process Files")
+        with col2:
+            if st.session_state.lab_analyzer_prompt:
+                st.info("Custom analyzer prompt will be used")
         
-        if uploaded_files and st.button("Process Files"):
+        if uploaded_files and process_button:
             with st.spinner("Processing your medical files... This may take a few moments."):
                 progress_placeholder = st.empty()
                 progress_placeholder.info("Initializing file processing...")
@@ -425,7 +486,8 @@ def main():
                                 'Authorization': f'Bearer {id_token}',
                                 'X-User-ID': user_id
                             },
-                            files=files_to_upload
+                            files=files_to_upload,
+                            data={'custom_prompt': st.session_state.lab_analyzer_prompt} if st.session_state.lab_analyzer_prompt else None
                         )
                         
                         if response.status_code == 200:

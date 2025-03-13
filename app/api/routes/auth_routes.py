@@ -271,7 +271,7 @@ def reset_password():
             }), 400
             
         try:
-            # This sends a password reset link, not the new password
+            
             auth_instance.send_password_reset_email(data['email'])
             
             return jsonify({

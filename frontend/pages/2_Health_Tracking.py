@@ -269,11 +269,144 @@ with activities_tab:
         st.error(f"Error loading health actions: {str(e)}")
         logger.error(f"Error loading health actions: {str(e)}")
 
+# Initialize session state variables for custom prompts if they don't exist
+if 'health_tracking_prompt' not in st.session_state:
+    st.session_state.health_tracking_prompt = ""
+if 'show_health_tracking_prompt_input' not in st.session_state:
+    st.session_state.show_health_tracking_prompt_input = False
+if 'health_tracking_prompt_success' not in st.session_state:
+    st.session_state.health_tracking_prompt_success = False
+
+def toggle_health_tracking_prompt_input():
+    st.session_state.show_health_tracking_prompt_input = not st.session_state.show_health_tracking_prompt_input
+    st.session_state.health_tracking_prompt_success = False
+
+def cancel_health_tracking_prompt():
+    st.session_state.show_health_tracking_prompt_input = False
+    st.session_state.health_tracking_prompt_success = False
+
+def save_health_tracking_prompt():
+    st.session_state.health_tracking_prompt_success = True
+    st.session_state.show_health_tracking_prompt_input = False
+
+# Add this cache function after your imports and before the main code
+@st.cache_data(ttl=3600, show_spinner=False)  # Cache for 1 hour
+def generate_impact_analysis(user_id, activities_summary, lab_results):
+    """Generate and cache impact analysis"""
+    try:
+        # Create prompt for OpenAI
+        if st.session_state.health_tracking_prompt:
+            # Use custom prompt if available
+            prompt = st.session_state.health_tracking_prompt + f"""
+            
+            Health Activities:
+            {json.dumps(activities_summary, indent=2)}
+
+            Lab Results:
+            {' '.join(lab_results)}
+            """
+        else:
+            # Use default prompt
+            prompt = f"""Analyze the following health activities and lab results data:
+
+            Health Activities:
+            {json.dumps(activities_summary, indent=2)}
+
+            Lab Results:
+            {' '.join(lab_results)}
+
+            Structure the analysis as follows:
+
+            SECTION FORMAT:
+            [Activity Name]
+            • Health Markers Impacted:
+              - Specific lab values
+              - Current measurements
+              - Documented improvements
+            • Activity Details:
+              - Current frequency/intensity
+              - Effectiveness on markers
+              - Areas of improvement
+            • Recommendations:
+              - Optimal frequency/intensity
+              - Target metrics
+              - Suggested modifications
+
+            Requirements:
+            - Each section must show direct relationships between activities and specific lab markers
+            - Include only evidence-based connections from the provided data
+            - Use exact measurements and values
+            - Provide specific, measurable targets
+            - Focus on quantifiable improvements
+
+            Note: Start directly with the activity sections. No introduction or summary needed."""
+
+        # Get analysis from OpenAI
+        response = client.chat.completions.create(
+            model="gpt-4-turbo-preview",
+            messages=[
+                {"role": "system", "content": "You are a health analytics expert specializing in analyzing relationships between activities and health outcomes."},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.7
+        )
+
+        analysis = response.choices[0].message.content
+        return analysis
+    except Exception as e:
+        logger.error(f"Error generating impact analysis: {str(e)}")
+        return None
+
 with impact_tab:
-    # Add a button to trigger the analysis
-    if st.button("Generate Impact Analysis"):
-        st.subheader("Health Impact Analysis")
+    st.subheader("Health Impact Analysis")
+    
+    # Add custom prompt functionality - moved to the top
+    col1, col2 = st.columns([3, 1])
+    with col1:
+        st.write("Analyze how your activities are impacting your health markers.")
+    with col2:
+        # Show success message if prompt was just saved
+        if st.session_state.health_tracking_prompt_success:
+            st.success("Custom prompt saved!")
+
+        # Button to show/hide custom prompt input
+        if not st.session_state.show_health_tracking_prompt_input:
+            button_text = "Add Custom Prompt"
+            if st.session_state.health_tracking_prompt:
+                button_text = "Edit Custom Prompt ✓"
+            st.button(button_text, key="health_tracking_prompt_button", on_click=toggle_health_tracking_prompt_input)
+
+    # Show custom prompt input if toggled
+    if st.session_state.show_health_tracking_prompt_input:
+        with st.container():
+            st.write("Customize how the AI analyzes your health activities and lab results:")
+            st.session_state.health_tracking_prompt = st.text_area(
+                "Custom Health Analysis Prompt", 
+                value=st.session_state.health_tracking_prompt,
+                height=150,
+                key="health_tracking_prompt_input",
+                help="Enter a custom prompt to guide the AI in analyzing your health data."
+            )
+            col1, col2 = st.columns([1, 5])
+            with col1:
+                st.button("Save Prompt", key="save_health_tracking_prompt", on_click=save_health_tracking_prompt)
+            with col2:
+                st.button("Cancel", key="cancel_health_tracking_prompt", on_click=cancel_health_tracking_prompt)
+
+    # Display custom prompt indicator if active
+    if st.session_state.health_tracking_prompt and not st.session_state.show_health_tracking_prompt_input:
+        st.info("Using custom prompt for health analysis")
+    
+    # Initialize session state for impact analysis if it doesn't exist
+    if 'impact_analysis' not in st.session_state:
+        st.session_state.impact_analysis = None
         
+    # Add buttons for generating/regenerating analysis
+    col1, col2 = st.columns([3, 1])
+    with col1:
+        generate_button = st.button("Generate Analysis")
+        
+    if generate_button or st.session_state.impact_analysis is None:
         try:
             if 'user_id' not in st.session_state:
                 st.error("User ID not found. Please log in again.")
@@ -333,77 +466,44 @@ with impact_tab:
                     
                     activities_summary.append(summary)
 
-                # Create prompt for OpenAI
-                prompt = f"""Analyze the following health activities and lab results data:
-
-                Health Activities:
-                {json.dumps(activities_summary, indent=2)}
-
-                Lab Results:
-                {' '.join(lab_results)}
-
-                Structure the analysis as follows:
-
-                SECTION FORMAT:
-                [Activity Name]
-                • Health Markers Impacted:
-                  - Specific lab values
-                  - Current measurements
-                  - Documented improvements
-                • Activity Details:
-                  - Current frequency/intensity
-                  - Effectiveness on markers
-                  - Areas of improvement
-                • Recommendations:
-                  - Optimal frequency/intensity
-                  - Target metrics
-                  - Suggested modifications
-
-                Requirements:
-                - Each section must show direct relationships between activities and specific lab markers
-                - Include only evidence-based connections from the provided data
-                - Use exact measurements and values
-                - Provide specific, measurable targets
-                - Focus on quantifiable improvements
-
-                Note: Start directly with the activity sections. No introduction or summary needed."""
-
-                # Get analysis from OpenAI
-                response = client.chat.completions.create(
-                    model="gpt-4-turbo-preview",
-                    messages=[
-                        {"role": "system", "content": "You are a health analytics expert specializing in analyzing relationships between activities and health outcomes."},
-                        {"role": "user", "content": prompt}
-                    ],
-                    temperature=0.7
-                )
-
-                analysis = response.choices[0].message.content
-
-                # Display the analysis in an organized way
-                sections = analysis.split('\n\n')
-                for section in sections:
-                    if section.strip():
-                        # Check if it's a header
-                        if section.startswith('#'):
-                            st.subheader(section.strip('# '))
-                        else:
-                            # Create an expander for each major section
-                            header = section.split('\n')[0]
-                            with st.expander(header):
-                                st.write(section)
-
-                # Add a note about the analysis
-                st.info("""
-                Note: This analysis is based on your tracked activities and lab results. 
-                The correlations and suggestions are AI-generated insights and should be discussed with your healthcare provider.
-                """)
+                # If regenerating, clear the cache
+                if generate_button and st.session_state.impact_analysis is not None:
+                    generate_impact_analysis.clear()
+                
+                # Generate or get cached analysis
+                analysis = generate_impact_analysis(user_id, activities_summary, lab_results)
+                
+                # Store in session state
+                st.session_state.impact_analysis = analysis
 
         except Exception as e:
             st.error(f"Error generating impact analysis: {str(e)}")
             logger.error(f"Error in impact analysis: {str(e)}")
+    
+    # Display the analysis if available
+    if st.session_state.impact_analysis:
+        analysis = st.session_state.impact_analysis
+        
+        # Display the analysis in an organized way
+        sections = analysis.split('\n\n')
+        for section in sections:
+            if section.strip():
+                # Check if it's a header
+                if section.startswith('#'):
+                    st.subheader(section.strip('# '))
+                else:
+                    # Create an expander for each major section
+                    header = section.split('\n')[0]
+                    with st.expander(header):
+                        st.write(section)
+
+        # Add a note about the analysis
+        st.info("""
+        Note: This analysis is based on your tracked activities and lab results. 
+        The correlations and suggestions are AI-generated insights and should be discussed with your healthcare provider.
+        """)
     else:
-        st.info("Click the button above to generate an analysis of how your activities are impacting your health markers.")
+        st.info("Click the 'Generate Analysis' button to analyze how your activities are impacting your health markers.")
 
 def check_session_expired():
     """Check if the user session has expired"""
