@@ -371,7 +371,7 @@ with impact_tab:
 
         # Button to show/hide custom prompt input
         if not st.session_state.show_health_tracking_prompt_input:
-            button_text = "Add Custom Prompt"
+            button_text = "Add Custom Prompt for Health Action Impact Prediction"
             if st.session_state.health_tracking_prompt:
                 button_text = "Edit Custom Prompt ✓"
             st.button(button_text, key="health_tracking_prompt_button", on_click=toggle_health_tracking_prompt_input)

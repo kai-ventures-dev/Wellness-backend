@@ -158,7 +158,7 @@ def display_questions():
 
             # Button to show/hide custom prompt input
             if not st.session_state.show_questions_prompt_input:
-                button_text = "Add Custom Prompt"
+                button_text = "Add Custom Prompt for Context-Aware Question Generation"
                 if st.session_state.questions_prompt:
                     button_text = "Edit Custom Prompt ✓"
                 st.button(button_text, key="questions_prompt_button", on_click=toggle_questions_prompt_input)

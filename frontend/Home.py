@@ -411,7 +411,7 @@ def main():
 
         # Button to show/hide custom prompt input
         if not st.session_state.show_prompt_input:
-            button_text = "Add Custom Lab Analyzer Prompt"
+            button_text = "Add Custom Prompt for Medical Data Analysis"
             if st.session_state.lab_analyzer_prompt:
                 button_text = "Edit Custom Lab Analyzer Prompt ✓"
             st.button(button_text, on_click=toggle_prompt_input)

@@ -633,7 +633,7 @@ else:
     st.warning("Please log in to view analytics.")
 
 # Improvement Recommendations Section
-st.header("Test Improvement Recommendations")
+st.header("Wellness Goal Suggestions")
 
 # Add custom prompt functionality
 col1, col2 = st.columns([3, 1])
@@ -646,7 +646,7 @@ with col2:
 
     # Button to show/hide custom prompt input
     if not st.session_state.show_wellness_prompt_input:
-        button_text = "Customize Recommendations"
+        button_text = "Add Custom Prompt for Wellness Goal Suggestions"
         if st.session_state.wellness_goal_prompt:
             button_text = "Edit Custom Prompt ✓"
         st.button(button_text, key="wellness_prompt_button", on_click=toggle_wellness_prompt_input)

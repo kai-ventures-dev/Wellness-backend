@@ -259,7 +259,7 @@ with col2:
 
     # Button to show/hide custom prompt input
     if not st.session_state.show_chat_prompt_input:
-        button_text = "Add Custom Prompt"
+        button_text = "Add Custom Prompt for Chat Assistant"
         if st.session_state.chat_prompt:
             button_text = "Edit Custom Prompt ✓"
         st.button(button_text, key="chat_prompt_button", on_click=toggle_chat_prompt_input)
