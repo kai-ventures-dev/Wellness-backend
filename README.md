@@ -94,7 +94,7 @@ Backend service for the Wellness Health Assistant platform, providing document p
 
 1. **Start Server**
    ```bash
-   python run.py
+   python main.py
    ```
 
 2. **Server Information**
