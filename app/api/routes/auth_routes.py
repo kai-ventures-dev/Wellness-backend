@@ -34,7 +34,7 @@ def signup():
             )
             
             # Send verification email
-            # auth_instance.send_email_verification(user['idToken'])
+            auth_instance.send_email_verification(user['idToken'])
             
             user_data = {
                 'firstName': data['firstName'],
