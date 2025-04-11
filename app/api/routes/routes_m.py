@@ -29,7 +29,8 @@ async def upload_files():
         "skipped_files": [],
         "files": [],
         "analysis": None,
-        "message": None
+        "message": None,
+        "file_details": []
     }
 
     auth_header = request.headers.get('Authorization')
@@ -100,6 +101,12 @@ async def upload_files():
                         #     "doc_id": doc_ref.id
                         # }
                         # cloud_paths.append(file_info)
+                        
+                        response_data["file_details"].append({
+                            "filename": file.filename,
+                            "storageUrl": download_url,
+                            "extractedText": extracted_text
+                        })
                         
                     else:
                         skipped_files.append(file.filename)
