@@ -94,18 +94,12 @@ async def upload_files():
                         })
                         medical_files.append(file.filename)
                         
-                        # file_info = {
-                        #     "filename": file.filename,
-                        #     "saved_as": unique_filename,
-                        #     "storage_url": download_url,
-                        #     "doc_id": doc_ref.id
-                        # }
-                        # cloud_paths.append(file_info)
-                        
+                        # Add the document ID to the response
                         response_data["file_details"].append({
                             "filename": file.filename,
                             "storageUrl": download_url,
-                            "extractedText": extracted_text
+                            "extractedText": extracted_text,
+                            "documentId": doc_ref.id  # Include document ID in response
                         })
                         
                     else:
@@ -204,6 +198,118 @@ async def upload_files():
     except Exception as e:
         logger.error(f"Error in upload_files: {str(e)}")
         return jsonify({"error": str(e)}), 500
+
+@routes_blueprint.route('/documents', methods=['GET'])
+def get_user_documents():
+    try:
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        # Verify Firebase token
+        token = authorization.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+            user_id = decoded_token['uid']
+        except Exception as e:
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
+            
+        # Query all user documents ordered by upload date (newest first)
+        docs = db.collection('users').document(user_id).collection('documents')\
+            .order_by('uploadDate', direction=firestore.Query.DESCENDING).stream()
+            
+        documents = []
+        for doc in docs:
+            doc_data = doc.to_dict()
+            # Add the document ID to each document
+            doc_data['id'] = doc.id
+            # Convert Firebase timestamp to string if needed
+            if 'uploadDate' in doc_data and isinstance(doc_data['uploadDate'], (firestore.SERVER_TIMESTAMP, firestore.Timestamp)):
+                doc_data['date'] = doc_data['uploadDate'].strftime('%B %d, %Y') if hasattr(doc_data['uploadDate'], 'strftime') else str(doc_data['uploadDate'])
+            
+            # Add all needed fields for frontend display
+            documents.append({
+                'id': doc.id,
+                'name': doc_data.get('filename', ''),
+                'type': 'pdf' if doc_data.get('filename', '').lower().endswith('.pdf') else 'image',
+                'date': doc_data.get('date', ''),
+                'status': doc_data.get('status', 'Processed'),
+                'storageUrl': doc_data.get('storageUrl', ''),
+                'extractedText': doc_data.get('extractedText', '')
+            })
+            
+        return jsonify({
+            'status': 'success',
+            'documents': documents
+        }), 200
+            
+    except Exception as e:
+        logger.error(f"Error fetching documents: {str(e)}")
+        return jsonify({
+            'status': 'error',
+            'error': f'Error fetching documents: {str(e)}'
+        }), 500
+
+@routes_blueprint.route('/documents/<document_id>', methods=['DELETE'])
+def delete_document(document_id):
+    try:
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        # Verify Firebase token
+        token = authorization.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+            user_id = decoded_token['uid']
+        except Exception as e:
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
+            
+        # First, query to check if document exists and belongs to user
+        doc_ref = db.collection('users').document(user_id).collection('documents').document(document_id)
+        doc = doc_ref.get()
+        
+        if not doc.exists:
+            return jsonify({'error': 'Document not found or you do not have permission to delete it'}), 404
+            
+        # Get document data before deletion (for file storage path)
+        doc_data = doc.to_dict()
+        storage_url = doc_data.get('storageUrl')
+        
+        # Delete document from Firestore
+        doc_ref.delete()
+        
+        # If there's a storage file associated, delete it too
+        if storage_url:
+            try:
+                # Extract the path from the storage URL
+                # This assumes URL format like: https://storage.googleapis.com/your-bucket/uploads/user_id/filename
+                # Adjust parsing logic based on your actual URL format
+                path = storage_url.split('uploads/')[1] if 'uploads/' in storage_url else None
+                
+                if path:
+                    storage_path = f"uploads/{path}"
+                    firebase_handler.delete_file(storage_path)
+                    logger.info(f"Deleted file from storage: {storage_path}")
+            except Exception as storage_error:
+                logger.error(f"Error deleting file from storage: {str(storage_error)}")
+                # Continue with the response even if storage deletion fails
+        
+        # Return success response
+        return jsonify({
+            'status': 'success',
+            'message': 'Document deleted successfully',
+            'documentId': document_id
+        }), 200
+            
+    except Exception as e:
+        logger.error(f"Error deleting document: {str(e)}")
+        return jsonify({
+            'status': 'error',
+            'error': f'Error deleting document: {str(e)}'
+        }), 500
 
 @routes_blueprint.route('/lab-results/<user_id>', methods=['GET'])
 def get_lab_results(user_id):
