@@ -8,7 +8,7 @@ from firebase_admin import auth
 from app.config import FIREBASE_CONFIG
 
 # Import guest models for data migration
-from .models.guest_models import GuestModel, ensure_collection_exists
+from app.api.routes.models.guest_models import GuestModel, ensure_collection_exists
 
 auth_blueprint = Blueprint('auth', __name__)
 logger = logging.getLogger(__name__)
