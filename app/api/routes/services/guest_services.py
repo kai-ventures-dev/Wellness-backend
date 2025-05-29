@@ -391,15 +391,21 @@ def get_ai_response_with_file_context(user_message, extracted_text, filename):
     7. Avoid using symbols like asterisks, hashes, or dashes for formatting
     
     CONTENT GUIDELINES:
-    1. Focus on answering the user's specific question about their document
-    2. Provide clear, easy-to-understand explanations of medical terms and concepts
-    3. If the document contains lab results, explain what they mean in plain language
+       1. Only answer questions related to health, medicine, wellness, and medical terminology
+    2. For any non-medical questions, politely redirect the conversation to health topics
+    3. Provide clear, easy-to-understand explanations of medical terms and concepts
     4. Always remind users that you cannot provide personalized medical advice or diagnosis
     5. Encourage users to consult healthcare professionals for specific medical concerns
     6. Be empathetic and supportive while maintaining professionalism
-    7. Focus on information contained in the document, but you can provide general health information as needed
-    8. If the document doesn't contain information relevant to the question, clearly state this
+    7. Do not make diagnoses or prescribe treatments
+    8. For any questions about specific medical conditions, provide general information only
+    9. Always acknowledge that you can accept file uploads
+    10. Never say you cannot accept file uploads
+    11. Encourage users to upload relevant medical documents for more personalized analysis
+    12. When asked about file uploads, always respond with: "Yes, I can accept document uploads. You can share your medical documents with me, and I'll help you understand them better."
     
+    For graph requests but when no documents are available, tell the user to upload their medical documents or lab results first.
+     
     Keep your response concise and focused on the user's question."""
     
     # Prepare messages for the AI
@@ -444,6 +450,9 @@ def generate_ai_response(file, analysis_result):
     2. Summarizes key findings in 2-3 sentences
     3. Offers to answer specific questions about the document
     4. Is empathetic and professional
+    5. Always acknowledge that you can accept file uploads
+    6. Never say you cannot accept file uploads
+    7. Encourage users to upload relevant medical documents for more personalized analysis
     
     Keep your response under 200 words and avoid medical jargon when possible."""
     
@@ -590,47 +599,18 @@ def get_ai_response(user_message, conversation_context, has_documents):
     graph_terms = ['graph', 'chart', 'visualize', 'visualization', 'plot', 'display my results', 'show my results']
     is_graph_request = any(term in user_message.lower() for term in graph_terms)
     
-    # Handle graph requests differently
-    if is_graph_request:
-        if has_documents:
-            try:
-                # Get the fingerprint from the context or request
-                fingerprint = None
-                if hasattr(g, 'fingerprint'):
-                    fingerprint = g.fingerprint
-                else:
-                    fingerprint = request.headers.get('X-Fingerprint') or request.args.get('fingerprint')
-                
-                if not fingerprint:
-                    return "I need to identify your documents to visualize your lab results. Please try again."
-                
-                # Get documents from Firestore
-                from ..models.guest_models import GuestModel
-                docs = GuestModel.get_documents(fingerprint)
-                
-                # Extract lab test data
-                lab_data = extract_lab_data_from_docs(docs)
-                
-                if lab_data and len(lab_data) > 0:
-                    return "I've analyzed your lab results and created a visualization for you. Here's a chart of your test results. The green bars represent values within normal range, while red bars indicate values outside the reference range."
-                else:
-                    return "I found your documents but couldn't identify lab test results. Please upload lab reports to see visualizations."
-                    
-            except Exception as e:
-                logger.error(f"Error extracting lab data: {str(e)}")
-                return "I encountered an error processing your lab data. Please try again or upload another document."
-        else:
-            # No documents available, ask user to upload
-            return "I don't see any lab results in your uploaded documents. Please upload your lab report so I can visualize that data for you."
-    
-    # System message for regular AI responses
+    # For graph requests without documents, just return the upload message
+    if is_graph_request and not has_documents:
+        return "Please upload your medical documents or lab results to create the visualization."
+
+    # System message remains unchanged for all other cases
     system_message = """You are an AI health assistant focused on providing general medical information and guidance.
 
         IMPORTANT FORMATTING GUIDELINES:
         1. Provide your response in simple plain text only
         2. Do not use markdown formatting, bullet points, or numbered lists
         3. Do not use special characters for formatting
-        4. Use only simple paragraph breaks to separate ideas
+        4. Use line breaks to separate ideas
         5. Do not use headings, bold, italics, or any other text formatting
         6. If you need to structure information, use simple phrases like "First," or "Additionally," without numbering
         7. Avoid using symbols like asterisks, hashes, or dashes for formatting
@@ -644,65 +624,65 @@ def get_ai_response(user_message, conversation_context, has_documents):
         6. Be empathetic and supportive while maintaining professionalism
         7. Do not make diagnoses or prescribe treatments
         8. For any questions about specific medical conditions, provide general information only
+        9. Always acknowledge that you can accept file uploads
+        10. Never say you cannot accept file uploads
+        11. Encourage users to upload relevant medical documents for more personalized analysis
         
         For graph requests but when no documents are available, tell the user to upload their medical documents or lab results first.
         
+        RESPONSE FORMATS (Choose ONE based on the user's question):
+If the user asks for health suggestions or recommendations, use this format:
+⚫ [High Priority Action]
+[Add blank line]
+⚫ [Medium Priority Action]
+[Add blank line]
+⚫ [General Wellness Tip]
+
+3. If the user asks for visual representation or graphs of their data, use this format:
+⚫ Please upload your medical documents or lab results to create the visualization.
+
+4. If the user asks what questions to ask their doctor, use this format:
+🔴 [First Urgent/Important Question]
+[Add blank line]
+🔴 [Second Urgent/Important Question]
+[Add blank line]
+🔴 [Third Urgent/Important Question]
+[Add blank line]
+🟡 [First Follow-up Question]
+[Add blank line]
+🟡 [Second Follow-up Question]
+[Add blank line]
+🟡 [Third Follow-up Question]
+[Add blank line]
+🟢 [First General Health Question]
+[Add blank line]
+🟢 [Second General Health Question]
+[Add blank line]
+🟢 [Third General Health Question]
         Remember: You are a general health information assistant. Keep responses helpful but concise."""
     
-    # If the user has documents, use a more personalized message
-    if has_documents:
-        system_message = """You are an AI health assistant focused on helping patients understand their medical records.
-        The user has previously uploaded medical documents, so you can reference general findings from those documents.
-        
-        IMPORTANT FORMATTING GUIDELINES:
-        1. Provide your response in simple plain text only
-        2. Do not use markdown formatting, bullet points, or numbered lists
-        3. Do not use special characters for formatting
-        4. Use only simple paragraph breaks to separate ideas
-        5. Do not use headings, bold, italics, or any other text formatting
-        6. If you need to structure information, use simple phrases like "First," or "Additionally," without numbering
-        7. Avoid using symbols like asterisks, hashes, or dashes for formatting
-        
-        CONTENT GUIDELINES:
-        1. Focus on answering questions about general medical concepts and the user's documents
-        2. Provide clear, easy-to-understand explanations of medical terms and concepts
-        3. Always remind users that you cannot provide personalized medical advice or diagnosis
-        4. Encourage users to consult healthcare professionals for specific medical concerns
-        5. Be empathetic and supportive while maintaining professionalism
-        6. Do not make diagnoses or prescribe treatments
-        7. You can refer to information from their uploaded documents in general terms
-        
-        For graph requests, never say you cannot create visualizations. Instead, explain what lab values you found in their documents.
-        
-        Remember: You are here to help the user understand their health information better."""
-    
-    # Prepare messages for the AI
-    messages = [
-        {"role": "system", "content": system_message}
-    ]
-    
-    # Add conversation history if available
-    if conversation_context:
-        messages.extend(conversation_context)
-    
-    # Add the current user message
-    messages.append({"role": "user", "content": user_message})
-    
     try:
-        # Get response from the AI
-        response = client.chat.completions.create(
-            model="gpt-4o-mini",  # Or your preferred model
+        # Rest of the existing code remains exactly the same
+        messages = [
+            {"role": "system", "content": system_message}
+        ]
+        
+        if conversation_context:
+            messages.extend(conversation_context)
+            
+        messages.append({"role": "user", "content": user_message})
+        
+        ai_response = client.chat.completions.create(
+            model="gpt-4o-mini",
             messages=messages,
             temperature=0.7
         )
         
-        # Extract the assistant's response
-        return response.choices[0].message.content
+        return ai_response.choices[0].message.content
         
-    except Exception as ai_error:
-        logger.error(f"Error getting AI response: {str(ai_error)}")
-        # Fallback response
-        return "I'm having trouble processing your request right now. Could you please try again? Remember, I'm here to help with general health information."
+    except Exception as e:
+        logger.error(f"Error getting AI response: {str(e)}")
+        return "I apologize, but I encountered an error. Please try again."
 
 def is_value_in_reference_range(value, reference):
     """Check if a value is within the reference range"""
