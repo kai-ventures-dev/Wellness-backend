@@ -74,9 +74,15 @@ def chat_with_assistant(user_id):
             for doc in medical_context
         ]) if medical_context else ""
         
+        if medical_context:
+            doc_names = ', '.join(doc['filename'] for doc in medical_context)
+            doc_section = f"Currently analyzing the following documents:\n{doc_names}\n\nDocument Contents:\n{doc_content}\n"
+        else:
+            doc_section = "No medical documents are currently uploaded. I can still assist with general health questions and will analyze any documents you upload in the future."
+
         system_message = f"""You are an AI health assistant that can analyze medical records, provide general health information, and create visual representations of health data.
 
-{f"Currently analyzing the following documents:\n{', '.join(doc['filename'] for doc in medical_context)}\n\nDocument Contents:\n{doc_content}\n" if medical_context else "No medical documents are currently uploaded. I can still assist with general health questions and will analyze any documents you upload in the future."}
+{doc_section}
 
 RESPONSE FORMATS (Choose ONE based on the user's question):
 
