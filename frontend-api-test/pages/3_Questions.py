@@ -3,13 +3,14 @@ import requests
 import logging
 from datetime import datetime
 import json
+import os
 
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# API Configuration
-API_URL = "http://localhost:8080"  # Flask backend URL
+# API Configuration - can be set via environment variable for different deployments
+API_URL = os.getenv('API_BASE_URL', 'http://localhost:8080')
 
 # Place this at the very top, before ANY other code
 if 'authentication_status' not in st.session_state or not st.session_state.authentication_status:

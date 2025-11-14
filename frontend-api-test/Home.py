@@ -7,6 +7,9 @@ from firebase_admin import firestore
 import logging
 import os
 
+# API Configuration - can be set via environment variable for different deployments
+API_BASE_URL = os.getenv('API_BASE_URL', 'http://localhost:8080')
+
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -140,7 +143,7 @@ def signup():
 
         try:
             response = requests.post(
-                "http://localhost:8080/api/auth/signup/initiate",
+                f"{API_BASE_URL}/api/auth/signup/initiate",
                 json={
                     "email": st.session_state.new_email,
                     "password": st.session_state.new_password,
@@ -177,7 +180,7 @@ def login():
     """Handle login process"""
     try:
         response = requests.post(
-            "http://localhost:8080/api/auth/login",
+            f"{API_BASE_URL}/api/auth/login",
             json={
                 "email": st.session_state.email,
                 "password": st.session_state.password
@@ -228,7 +231,7 @@ def resend_verification():
     """Handle resending verification email"""
     try:
         response = requests.post(
-            "http://localhost:8080/api/auth/signup/resend-verification",
+            f"{API_BASE_URL}/api/auth/signup/resend-verification",
             json={
                 "email": st.session_state.verification_email,
                 "password": st.session_state.temp_password
@@ -328,7 +331,7 @@ def main():
                     
                     try:
                         response = requests.post(
-                            "http://localhost:8080/api/auth/reset-password",
+                            f"{API_BASE_URL}/api/auth/reset-password",
                             json={"email": st.session_state.email}
                         )
                         
@@ -481,7 +484,7 @@ def main():
                     try:
                         progress_placeholder.info("Uploading and analyzing files...")
                         response = requests.post(
-                            "http://localhost:8080/api/upload",
+                            f"{API_BASE_URL}/api/upload",
                             headers={
                                 'Authorization': f'Bearer {id_token}',
                                 'X-User-ID': user_id

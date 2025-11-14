@@ -13,8 +13,8 @@ import plotly.graph_objects as go
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-# API Configuration
-API_URL = "http://localhost:8080"  # Flask backend URL
+# API Configuration - can be set via environment variable for different deployments
+API_URL = os.getenv('API_BASE_URL', 'http://localhost:8080')
 
 # Initialize Firestore if not already initialized
 if not firebase_admin._apps:

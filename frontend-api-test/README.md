@@ -81,7 +81,13 @@ Frontend web application for the Wellness Health Assistant platform, providing a
      FIREBASE_MEASUREMENT_ID=your_measurement_id
      GOOGLE_CLOUD_PROJECT=your_project_id
      OPENAI_API_KEY=your_openai_api_key
+     API_BASE_URL=http://localhost:8080
      ```
+   
+   **Note:** The `API_BASE_URL` environment variable allows you to connect to different backend deployments:
+   - Local development: `http://localhost:8080` (default)
+   - Google Cloud Run: Your Cloud Run service URL (e.g., `https://your-service.run.app`)
+   - Other deployments: Set to your backend API URL
 
 ## Running the Frontend
 
