@@ -14,21 +14,27 @@ FIREBASE_CONFIG = {
     "appId": os.getenv("FIREBASE_APP_ID"),
     "measurementId": os.getenv("FIREBASE_MEASUREMENT_ID")
 }
+print(FIREBASE_CONFIG)
+try:
+    for key, value in FIREBASE_CONFIG.items():
+        if value is None:
+            raise ValueError(f"Firebase configuration error: {key} is not set in environment variables")
 
-for key, value in FIREBASE_CONFIG.items():
-    if value is None:
-        raise ValueError(f"Firebase configuration error: {key} is not set in environment variables")
+    TEMP_DIR = Path("temp")
 
-TEMP_DIR = Path("temp")
+    # File size limit configuration (5MB = 5 * 1024 * 1024 bytes)
+    FILE_SIZE_LIMIT = 5 * 1024 * 1024  # 5MB in bytes
 
-ALLOWED_EXTENSIONS = {
-    '.jpg', '.jpeg', '.png', '.pdf', '.txt', '.doc', '.docx'
-}
+    ALLOWED_EXTENSIONS = {
+        '.jpg', '.jpeg', '.png', '.pdf', '.txt', '.doc', '.docx'
+    }
 
-ALLOWED_MIME_TYPES = {
-    'image/jpeg', 'image/png', 'application/pdf', 'text/plain',
-    'application/msword',
-    'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-}
+    ALLOWED_MIME_TYPES = {
+        'image/jpeg', 'image/png', 'application/pdf', 'text/plain',
+        'application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    }
 
-TEMP_DIR.mkdir(exist_ok=True) 
+    TEMP_DIR.mkdir(exist_ok=True) 
+except Exception as e: 
+    print(e)

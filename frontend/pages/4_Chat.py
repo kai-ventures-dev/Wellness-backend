@@ -6,6 +6,8 @@ import os
 import time
 import firebase_admin
 from firebase_admin import firestore
+import json
+import plotly.graph_objects as go
 
 # Initialize logger
 logging.basicConfig(level=logging.INFO)
@@ -82,6 +84,29 @@ def fetch_chat_history(user_id, token):
         logger.error(f"Error fetching chat history: {str(e)}")
         return []
 
+def clear_chat_history(user_id, token):
+    """Clear chat history via API"""
+    try:
+        headers = {
+            'Authorization': f'Bearer {token}'
+        }
+        response = requests.delete(
+            f"{API_URL}/api/chat/chat-clear/{user_id}",
+            headers=headers
+        )
+        if response.status_code == 200:
+            # Clear all caches
+            fetch_chat_history.clear()
+            # Clear session state
+            if 'chat_messages' in st.session_state:
+                del st.session_state.chat_messages
+            st.session_state.history_cleared = True
+            return True, "Chat history cleared successfully"
+        return False, response.json().get('error', 'Failed to clear chat history')
+    except Exception as e:
+        logger.error(f"Error clearing chat history: {str(e)}")
+        return False, str(e)
+
 # Initialize session state variables for custom prompts if they don't exist
 if 'chat_prompt' not in st.session_state:
     st.session_state.chat_prompt = ""
@@ -89,6 +114,10 @@ if 'show_chat_prompt_input' not in st.session_state:
     st.session_state.show_chat_prompt_input = False
 if 'chat_prompt_success' not in st.session_state:
     st.session_state.chat_prompt_success = False
+if 'history_cleared' not in st.session_state:
+    st.session_state.history_cleared = False
+if 'chat_messages' not in st.session_state:
+    st.session_state.chat_messages = []
 
 def toggle_chat_prompt_input():
     st.session_state.show_chat_prompt_input = not st.session_state.show_chat_prompt_input
@@ -102,8 +131,46 @@ def save_chat_prompt():
     st.session_state.chat_prompt_success = True
     st.session_state.show_chat_prompt_input = False
 
-def send_message(message, user_id, token, has_documents=True):
-    """Send message to chat API"""
+# Initialize document-related session states if they don't exist
+if 'documents' not in st.session_state:
+    st.session_state.documents = []
+if 'active_documents' not in st.session_state:
+    st.session_state.active_documents = []
+if 'last_document_refresh' not in st.session_state:
+    st.session_state.last_document_refresh = None
+
+def get_user_documents(user_id, token, include_text=False, limit=50):
+    """Fetch user's documents from the backend with optimization"""
+    try:
+        headers = {
+            'Authorization': f'Bearer {token}'
+        }
+        params = {
+            'include_text': str(include_text).lower(),
+            'limit': limit
+        }
+        response = requests.get(
+            f"{API_URL}/api/documents",
+            headers=headers,
+            params=params
+        )
+        if response.status_code == 200:
+            return response.json().get('documents', [])
+        return []
+    except Exception as e:
+        logger.error(f"Error fetching documents: {str(e)}")
+        return []
+
+def refresh_documents():
+    """Refresh the documents list"""
+    st.session_state.documents = get_user_documents(
+        st.session_state.user_id,
+        st.session_state.id_token
+    )
+    st.session_state.last_document_refresh = datetime.now()
+
+def send_message(message, user_id, token, has_documents=False, file=None):
+    """Send message to chat API with document context and optional file"""
     try:
         if not token:
             st.error("Session expired. Please log in again.")
@@ -113,51 +180,66 @@ def send_message(message, user_id, token, has_documents=True):
             'Authorization': f'Bearer {token}'
         }
         
-        payload = {
-            'message': message,
-            'has_documents': has_documents
-        }
+        if file:
+            # If we have a file, send as multipart/form-data
+            files = {
+                'file': (file.name, file, file.type)
+            }
+            # Add message to form data if provided
+            form_data = {}
+            if message:
+                form_data['message'] = message
+            
+            # Send the request and get response
+            response = requests.post(
+                f"{API_URL}/api/guest/upload-file",
+                headers=headers,
+                files=files,
+                data=form_data
+            )
+            
+            # For file uploads, return the response directly
+            if response.status_code == 200:
+                return response.json()
+            
+        else:
+            # Regular message without file
+            headers['Content-Type'] = 'application/json'
+            payload = {
+                'message': message,
+                'has_documents': has_documents,
+                'fileContext': {
+                    'documentIds': [doc.get('id') for doc in (st.session_state.active_documents if has_documents else [])]
+                } if has_documents else {}
+            }
+            logger.info(f"Sending chat request with payload: {payload}")
+            
+            response = requests.post(
+                f"{API_URL}/api/chat/chat/{user_id}",
+                headers=headers,
+                json=payload,
+                stream=True
+            )
         
-        # Add custom prompt if available
-        if st.session_state.chat_prompt:
-            payload['custom_prompt'] = st.session_state.chat_prompt
+        # Log the response status and headers
+        logger.info(f"Chat API response status: {response.status_code}")
+        logger.info(f"Chat API response headers: {response.headers}")
         
-        response = requests.post(
-            f"{API_URL}/api/chat/chat/{user_id}",
-            headers=headers,
-            json=payload,
-            stream=True
-        )
-        
-        if response.status_code == 401:  # Unauthorized - token expired
+        if response.status_code == 401:
             st.session_state.authentication_status = None
             st.warning("Your session has expired. Please log in again.")
             if st.button("Go to Login"):
                 st.switch_page("Home.py")
             return None
+        elif response.status_code != 200:
+            logger.error(f"Chat API error: {response.text}")
+            return None
             
-        if response.status_code == 200:
-            return response
-        return None
+        return response
     except Exception as e:
-        logger.error(f"Error sending message: {str(e)}")
+        logger.error(f"Error sending message: {str(e)}", exc_info=True)
         return None
 
-def clear_chat_history(user_id, token):
-    """Clear chat history via API"""
-    try:
-        headers = {
-            'Authorization': f'Bearer {token}'
-        }
-        response = requests.delete(
-            f"{API_URL}/api/chat/chat-clear/{user_id}",
-            headers=headers
-        )
-        return response.status_code == 200, response.json().get('message', '')
-    except Exception as e:
-        logger.error(f"Error clearing chat history: {str(e)}")
-        return False, str(e)
-    
 # Check if user is logged in
 if 'user' not in st.session_state or not st.session_state.user:
     st.warning("Please log in to view this page.")
@@ -296,53 +378,103 @@ with col3:
         with st.spinner("Clearing chat history..."):
             success, message = clear_chat_history(st.session_state.user_id, st.session_state.id_token)
             if success:
-                if 'chat_messages' in st.session_state:
-                    st.session_state.chat_messages = []
-                fetch_chat_history.clear()
                 st.success("Chat history cleared!")
-                time.sleep(1)
-                st.rerun()
+                # Force a complete page refresh
+                st.experimental_rerun()
             else:
                 st.error(f"Failed to clear chat history: {message}")
 
-# Initialize chat history in session state if not exists
-if 'chat_messages' not in st.session_state:
-    st.session_state.chat_messages = []
+# Add document management to sidebar
+if 'authentication_status' in st.session_state and st.session_state.authentication_status:
+    with st.sidebar:
+        st.header("Document Management")
+        
+        # Refresh button for documents
+        if st.button("🔄 Refresh Documents"):
+            refresh_documents()
+        
+        # Auto-refresh documents if not loaded or after 15 minutes (increased from 5)
+        if (not st.session_state.documents or 
+            (st.session_state.last_document_refresh and 
+             (datetime.now() - st.session_state.last_document_refresh).total_seconds() > 900)):
+            refresh_documents()
+        
+        # Document selector
+        if st.session_state.documents:
+            st.subheader("Available Documents")
+            selected_docs = st.multiselect(
+                "Select documents for context:",
+                options=st.session_state.documents,
+                default=st.session_state.active_documents,
+                format_func=lambda x: f"{x.get('filename', 'Unnamed')} ({x.get('uploadDate', 'No date')})"
+            )
+            st.session_state.active_documents = selected_docs
+            
+            if selected_docs:
+                st.info(f"Using context from {len(selected_docs)} document(s)")
+                # Display selected documents
+                for doc in selected_docs:
+                    st.markdown(f"""
+                    📄 **{doc.get('filename', 'Unnamed')}**  
+                    *Uploaded: {doc.get('uploadDate', 'No date')}*
+                    """)
+            else:
+                st.warning("No documents selected - using general medical knowledge")
+        else:
+            st.warning("No documents available. Please upload documents in the Documents section.")
 
+# Load chat history if authenticated
 if 'authentication_status' in st.session_state and st.session_state.authentication_status:
     try:
-        # Show loading spinner when initially loading
-        with st.spinner("Loading chat history..."):
-            chat_history = fetch_chat_history(
-                st.session_state.user_id,
-                st.session_state.id_token
-            )
-            
-            if chat_history:
-                st.session_state.chat_messages = chat_history
-            else:
-                # Add a more helpful greeting message when there's no chat history
-                greeting_message = {
-                    "assistantResponse": """👋 Welcome to your Personal Health Assistant!
+        # Only load chat history if not recently cleared
+        if not st.session_state.history_cleared:
+            # Load chat history
+            with st.spinner("Loading chat history..."):
+                chat_history = fetch_chat_history(
+                    st.session_state.user_id,
+                    st.session_state.id_token
+                )
+                
+                if chat_history:
+                    st.session_state.chat_messages = chat_history
+                else:
+                    # Add welcome message
+                    greeting_message = {
+                        "assistantResponse": """👋 Welcome to your Personal Health Assistant!
 
-I can help you understand medical concepts, answer health-related questions, and provide insights about your medical records once you upload them.
+I can help you understand your medical records and answer health-related questions.
 
-**What I can do right now:**
-- Answer general medical questions
-- Explain medical terminology
-- Discuss common health conditions
-- Provide general health information
+**To get started:**
+1. Upload your medical documents in the Documents section
+2. Select the relevant documents from the sidebar
+3. Ask me questions about your health records or general medical topics
 
-**To get personalized analysis:**
-Please upload your medical documents in the Documents section. This will allow me to provide specific insights about your health records.
+How can I assist you today?""",
+                        "timestamp": "Just now"
+                    }
+                    st.session_state.chat_messages = [greeting_message]
+        else:
+            # Reset the flag after one refresh
+            st.session_state.history_cleared = False
+            # Add welcome message for fresh start
+            greeting_message = {
+                "assistantResponse": """👋 Welcome to your Personal Health Assistant!
 
-How can I help you with your health questions today?""",
-                    "timestamp": "Just now"
-                }
-                st.session_state.chat_messages = [greeting_message]
+I can help you understand your medical records and answer health-related questions.
 
-        # Display chat messages
+**To get started:**
+1. Upload your medical documents in the Documents section
+2. Select the relevant documents from the sidebar
+3. Ask me questions about your health records or general medical topics
+
+How can I assist you today?""",
+                "timestamp": "Just now"
+            }
+            st.session_state.chat_messages = [greeting_message]
+
+        # Display chat messages with document context
         for message in st.session_state.chat_messages:
+            # Display user message
             if message.get('userMessage'):
                 st.markdown(f"""
                 <div class="chat-message user-message">
@@ -351,79 +483,245 @@ How can I help you with your health questions today?""",
                 </div>
                 """, unsafe_allow_html=True)
             
+            # Display assistant response with document context
             if message.get('assistantResponse'):
+                # Show document context if available
+                if message.get('fileContext', {}).get('documentInfo'):
+                    with st.expander("📄 Referenced Documents"):
+                        for doc in message['fileContext']['documentInfo']:
+                            st.markdown(f"""
+                            - **{doc.get('filename', 'Unnamed')}**  
+                            *Last modified: {doc.get('uploadDate', 'No date')}*
+                            """)
+                
                 st.markdown(f"""
                 <div class="chat-message assistant-message">
                     <div class="message-content">{message['assistantResponse']}</div>
                     <div class="message-timestamp">{message.get('timestamp', 'Just now')}</div>
                 </div>
                 """, unsafe_allow_html=True)
+
+                # Display graph if lab data is present
+                if message.get('labData', {}).get('analysis', {}).get('analysis', {}).get('test_results'):
+                    test_results = message['labData']['analysis']['analysis']['test_results']
+                    chart_data = {
+                        'labels': [], 'values': [], 'references': [], 'inRange': []
+                    }
+                    
+                    for test in test_results:
+                        try:
+                            value_str = str(test.get('value', '0'))
+                            if '/' in value_str:  # Handle BP values like "120/80"
+                                value_str = value_str.split('/')[0]
+                            
+                            # Only include numeric values
+                            if value_str.replace('.', '').isdigit():
+                                value = float(value_str)
+                                chart_data['labels'].append(test.get('name', ''))
+                                chart_data['values'].append(value)
+                                chart_data['references'].append(test.get('range', ''))
+                                chart_data['inRange'].append(test.get('status', '') == 'Normal')
+                        except (ValueError, AttributeError):
+                            continue
+                    
+                    if chart_data['labels']:
+                        # Create and display the chart
+                        fig = go.Figure(data=[
+                            go.Bar(
+                                x=chart_data['labels'],
+                                y=chart_data['values'],
+                                text=[f"{val}" for val in chart_data['values']],
+                                textposition='auto',
+                                marker_color=['#2ecc71' if inRange else '#e74c3c' 
+                                            for inRange in chart_data['inRange']]
+                            )
+                        ])
+                        
+                        fig.update_layout(
+                            title="Test Results",
+                            xaxis_title="Test Name",
+                            yaxis_title="Value",
+                            height=400,
+                            showlegend=False,
+                            margin=dict(l=50, r=50, t=50, b=50)
+                        )
+                        
+                        # Display the chart
+                        st.plotly_chart(fig, use_container_width=True)
+
+        # Chat input area with file upload
+        col1, col2 = st.columns([4, 1])
         
+        with col1:
+            message = st.chat_input("Type your health-related question here...")
+        
+        with col2:
+            uploaded_file = st.file_uploader("Upload File", type=['pdf', 'png', 'jpg', 'jpeg'], key="chat_file_uploader")
+            
+        if message or uploaded_file:
+            try:
+                # Show user message immediately
+                display_text = message if message else ""
+                if uploaded_file:
+                    if display_text:
+                        display_text += f"\n[Uploaded file: {uploaded_file.name}]"
+                    else:
+                        display_text = f"[Uploaded file: {uploaded_file.name}]"
+                
+                # Add user message to chat history first
+                if 'chat_messages' not in st.session_state:
+                    st.session_state.chat_messages = []
+                
+                user_message = {
+                    'userMessage': display_text,
+                    'timestamp': 'Just now'
+                }
+                st.session_state.chat_messages.append(user_message)
+                
+                # Display all messages including the new user message
+                for msg in st.session_state.chat_messages:
+                    if msg.get('userMessage'):
+                        st.markdown(f"""
+                        <div class="chat-message user-message">
+                            <div class="message-content">{msg['userMessage']}</div>
+                            <div class="message-timestamp">{msg.get('timestamp', 'Just now')}</div>
+                        </div>
+                        """, unsafe_allow_html=True)
+                    if msg.get('assistantResponse'):
+                        st.markdown(f"""
+                        <div class="chat-message assistant-message">
+                            <div class="message-content">{msg['assistantResponse']}</div>
+                            <div class="message-timestamp">{msg.get('timestamp', 'Just now')}</div>
+                        </div>
+                        """, unsafe_allow_html=True)
+
+                # Create a placeholder for the assistant's response
+                response_placeholder = st.empty()
+
+                # Show typing indicator and send message
+                with st.spinner("Processing your request..."):
+                    response = send_message(
+                        message=message if message else "",
+                        user_id=st.session_state.user_id,
+                        token=st.session_state.id_token,
+                        has_documents=st.session_state.has_documents,
+                        file=uploaded_file
+                    )
+
+                    if not response:
+                        st.error("Failed to process your request. Please try again.")
+                        # Remove the failed message from chat history
+                        st.session_state.chat_messages.pop()
+                    else:
+                        if uploaded_file or 'graph' in message.lower():  # Handle both file uploads and graph requests
+                            # For file uploads and graph requests, we get a direct JSON response
+                            response_data = response.json() if hasattr(response, 'json') else response
+                            
+                            # Update the last message in chat history
+                            last_msg = st.session_state.chat_messages[-1]
+                            last_msg['assistantResponse'] = response_data.get('bot_response', '')
+                            last_msg['labData'] = response_data  # Store the entire response for graph rendering
+                            
+                            # Clear the file uploader if it was used
+                            if uploaded_file:
+                                st.session_state.chat_file_uploader = None
+                            
+                            # Force a rerun to update the display
+                            st.rerun()
+                        else:
+                            # For regular chat messages, handle streaming response
+                            full_response = ""
+                            lab_data = None
+                            for line in response.iter_lines():
+                                if line:
+                                    try:
+                                        line_text = line.decode('utf-8').replace('data: ', '')
+                                        data = json.loads(line_text)
+                                        
+                                        if 'error' in data:
+                                            st.error(f"Error: {data['error']}")
+                                            break
+                                        
+                                        if 'content' in data:
+                                            full_response = data['content']
+                                            response_placeholder.markdown(f"""
+                                            <div class="chat-message assistant-message">
+                                                <div class="message-content">{full_response}</div>
+                                                <div class="message-timestamp">Just now</div>
+                                            </div>
+                                            """, unsafe_allow_html=True)
+                                        
+                                        # Store lab data if present
+                                        if 'analysis' in data:
+                                            lab_data = data
+                                            # Update the last message in chat history
+                                            last_msg = st.session_state.chat_messages[-1]
+                                            last_msg['assistantResponse'] = full_response
+                                            last_msg['labData'] = data
+                                            last_msg['fileContext'] = {
+                                                'filename': data.get('medical_files', [''])[0],
+                                                'response': full_response,
+                                                'labData': data
+                                            }
+                                            # Force a rerun to update the display with the graph
+                                            st.rerun()
+                                            
+                                    except json.JSONDecodeError:
+                                        continue
+                            
+                            if full_response:
+                                # Update the last message in chat history
+                                last_msg = st.session_state.chat_messages[-1]
+                                last_msg['assistantResponse'] = full_response
+                                if lab_data:
+                                    last_msg['labData'] = lab_data
+                                    last_msg['fileContext'] = {
+                                        'filename': lab_data.get('medical_files', [''])[0],
+                                        'response': full_response,
+                                        'labData': lab_data
+                                    }
+
+            except Exception as e:
+                logger.error(f"Error in chat interface: {str(e)}")
+                st.error("An error occurred while processing your message. Please try again.")
+
     except Exception as e:
         logger.error(f"Error in chat interface: {str(e)}")
         st.error("An error occurred. Please try again later.")
 else:
     st.warning("Please log in to use the chat feature.")
 
-# Chat input 
-if 'authentication_status' in st.session_state and st.session_state.authentication_status:
-    message = st.chat_input("Type your health-related question here...")
-    if message:
-        # Show user message immediately
-        st.markdown(f"""
-        <div class="chat-message user-message">
-            <div class="message-content">{message}</div>
-            <div class="message-timestamp">Just now</div>
-        </div>
-        """, unsafe_allow_html=True)
+# Add custom CSS for chat interface
+st.markdown("""
+<style>
+.chat-message {
+    padding: 1.5rem;
+    border-radius: 0.5rem;
+    margin-bottom: 1rem;
+    position: relative;
+}
 
-        # Create a placeholder for the assistant's response
-        response_placeholder = st.empty()
-        full_response = ""
+.user-message {
+    background-color: #f0f2f6;
+}
 
-        # Show typing indicator
-        loading_container = st.empty()
-        loading_container.markdown('<div class="typing-indicator">Generating</div>', unsafe_allow_html=True)
+.assistant-message {
+    background-color: #ffffff;
+    border: 1px solid #e0e0e0;
+}
 
-        response = send_message(
-            message,
-            st.session_state.user_id,
-            st.session_state.id_token
-        )
+.message-timestamp {
+    font-size: 0.8rem;
+    color: #666;
+    position: absolute;
+    bottom: 0.5rem;
+    right: 1rem;
+}
 
-        if response:
-            try:
-                # Clear the loading message before starting to show the response
-                loading_container.empty()
-                
-                for line in response.iter_lines():
-                    if line:
-                        line = line.decode('utf-8')
-                        if line.startswith('data: '):
-                            content = line[6:]  # Remove 'data: ' prefix
-                            if content.startswith('[ERROR]'):
-                                st.error(content[7:])
-                                break
-                            full_response += content
-                            # Update the placeholder with the accumulated response
-                            response_placeholder.markdown(f"""
-                            <div class="chat-message assistant-message">
-                                <div class="message-content">{full_response}</div>
-                                <div class="message-timestamp">Just now</div>
-                            </div>
-                            """, unsafe_allow_html=True)
-                
-                # After streaming is complete, update the chat history
-                if 'chat_messages' in st.session_state:
-                    st.session_state.chat_messages.append({
-                        'userMessage': message,
-                        'assistantResponse': full_response,
-                        'timestamp': 'Just now'
-                    })
-                fetch_chat_history.clear()
-                st.rerun()
-            except Exception as e:
-                logger.error(f"Error processing stream: {str(e)}")
-                st.error("Error processing response. Please try again.")
-        else:
-            st.error("Failed to get response. Please try again.")
+.document-context {
+    font-size: 0.9rem;
+    color: #666;
+    margin-bottom: 0.5rem;
+}
+</style>
+""", unsafe_allow_html=True)

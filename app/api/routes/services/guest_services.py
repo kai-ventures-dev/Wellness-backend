@@ -15,15 +15,18 @@ import asyncio
 from firebase_admin import firestore
 
 # Import models
-from ..models.guest_models import GuestModel, ensure_collection_exists, safe_get_datetime
-from ..models.guest_models import DEFAULT_CREDITS, FILE_UPLOAD_CREDITS
+from ..models.guest_models import (
+    db, GUEST_COLLECTION, GuestModel, ensure_collection_exists, 
+    safe_get_datetime, DEFAULT_CREDITS, FILE_UPLOAD_CREDITS
+)
 
 # Import utilities
 from app.utils.ocr_processor.ocr_processor_m import process_file
 from app.utils.lab_analyzer.lab_analyzer_m import lab_analyzer
 from app.core.file_processor import generate_unique_filename
 from app.core.firebase import firebase_handler
-from ..helper_functions import has_medical_data
+from ..helper_functions import has_medical_data, check_prompt_safety
+from app.config import FILE_SIZE_LIMIT
 
 logger = logging.getLogger(__name__)
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
@@ -135,13 +138,75 @@ def process_message(user_message, guest_ref, guest_data, fingerprint):
                 }, 429
         except Exception as e:
             logger.warning(f"Error in rate limiting check: {str(e)}. Continuing...")
+
+    # Check prompt safety
+    is_safe, warning_message, sanitized_message = check_prompt_safety(user_message)
+    if not is_safe:
+        warning_response = (
+            "I apologize, but I cannot process that request. As a medical AI assistant, "
+            "I must adhere to strict ethical guidelines and safety protocols.\n\n"
+            f"{warning_message}\n\n"
+            "If you have a legitimate medical question, please feel free to rephrase it "
+            "and I'll be happy to help within my ethical guidelines."
+        )
+        
+        # Save the warning interaction
+        conversation_history = guest_data.get('conversationHistory', [])
+        conversation_history.append({
+            'userMessage': user_message,
+            'botResponse': warning_response,
+            'timestamp': datetime.now(timezone.utc).isoformat(),
+            'isWarning': True
+        })
+        
+        # Update the guest document
+        guest_ref.update({
+            'conversationHistory': conversation_history,
+            'lastMessageTime': firestore.SERVER_TIMESTAMP
+        })
+        
+        return {
+            'status': 'success',
+            'data': {
+                'response': warning_response,
+                'creditsRemaining': guest_data.get('creditsRemaining', 0)
+            }
+        }, 200
+
+    # Continue with sanitized message
+    user_message = sanitized_message
     
     # Deduct credit
     current_credits = guest_data.get('creditsRemaining', 0)
     new_credits = max(0, current_credits - 1)
     
-    # Bot response - in a real system, this would come from your AI service
-    bot_response = "Thank you! We've received your report. A visual graph and smart suggestions are on the way to help you understand your health and talk to your doctor better."
+    # Get chat history for context
+    conversation_history = guest_data.get('conversationHistory', [])
+    
+    # Limit history to the last 5 exchanges for context
+    recent_history = conversation_history[-5:] if len(conversation_history) > 5 else conversation_history
+    
+    # Build context from recent conversations
+    conversation_context = []
+    for exchange in recent_history:
+        if 'userMessage' in exchange:
+            conversation_context.append({"role": "user", "content": exchange.get('userMessage', '')})
+        if 'botResponse' in exchange:
+            conversation_context.append({"role": "assistant", "content": exchange.get('botResponse', '')})
+    
+    # Check if the guest has any documents and get their content
+    has_documents = GuestModel.has_documents(fingerprint)
+    document_context = ""
+    if has_documents:
+        docs = GuestModel.get_documents(fingerprint)
+        for doc in docs:
+            doc_data = doc.to_dict()
+            if doc_data.get('extractedText'):
+                document_context += f"\n=== Document: {doc_data.get('filename', 'Unnamed')} ===\n"
+                document_context += doc_data.get('extractedText', '')
+    
+    # Get AI response with document context
+    bot_response = get_ai_response(user_message, conversation_context, has_documents, document_context)
     
     # Prepare conversation entry
     conversation_entry = {
@@ -153,29 +218,23 @@ def process_message(user_message, guest_ref, guest_data, fingerprint):
     # Update the guest document
     GuestModel.update_guest_for_message(guest_ref, new_credits, conversation_entry)
     
-    # Create JSON-serializable response
-    result = {
+    # Return response with status for frontend compatibility
+    return {
         'status': 'success',
-        'message': 'Credit used successfully',
-        'creditsRemaining': new_credits,
         'response': bot_response,
+        'message': bot_response,  # Include both for backward compatibility
+        'creditsRemaining': new_credits,
         'needsSignup': new_credits <= 0,
         'timestamp': datetime.now(timezone.utc).isoformat()
-    }
-    
-    return result, 200
+    }, 200
 
 async def process_file_upload(file, guest_ref, guest_data, fingerprint):
     """Process a file upload and analyze it"""
-    # Import the db reference from the models module
-    from ..models.guest_models import db, GUEST_COLLECTION
-    
     # Check if user has enough credits for file upload
     current_credits = guest_data.get('creditsRemaining', 0)
     if current_credits < FILE_UPLOAD_CREDITS:
         return {
-            'status': 'error',
-            'message': f'Not enough credits. File upload requires {FILE_UPLOAD_CREDITS} credits.',
+            'error': 'Not enough credits',
             'creditsRemaining': current_credits,
             'creditsRequired': FILE_UPLOAD_CREDITS,
             'needsSignup': True
@@ -189,6 +248,15 @@ async def process_file_upload(file, guest_ref, guest_data, fingerprint):
         # Save uploaded file
         file.save(temp_path)
         
+        # Check file size before processing (5MB limit)
+        file_size = os.path.getsize(temp_path)
+        if file_size > FILE_SIZE_LIMIT:  # 5MB limit
+            return {
+                'status': 'error',
+                'message': 'File is too large. Please try uploading a smaller file for max size of 5MB.',
+                'error': 'File size exceeds the maximum allowed limit'
+            }, 400
+        
         # Process file with OCR
         ocr_result = await process_file(temp_path)
         extracted_text = ""
@@ -198,15 +266,13 @@ async def process_file_upload(file, guest_ref, guest_data, fingerprint):
         
         if not extracted_text:
             return {
-                'status': 'error',
-                'message': 'Could not extract text from the file.'
+                'error': 'Could not extract text from the file'
             }, 400
         
         # Check if the extracted text contains medical data
         if not has_medical_data(extracted_text):
             return {
-                'status': 'error',
-                'message': 'No medical data found in the file.'
+                'error': 'No medical data found in the file'
             }, 400
         
         # Generate a unique filename
@@ -263,9 +329,11 @@ async def process_file_upload(file, guest_ref, guest_data, fingerprint):
         # Update the guest document
         GuestModel.update_guest_for_file_upload(guest_ref, new_credits, conversation_entry)
         
+        # Return response with status for frontend compatibility
         return {
             'status': 'success',
-            'message': 'File uploaded and processed successfully',
+            'response': bot_response,
+            'message': bot_response,  # Include both for backward compatibility
             'creditsRemaining': new_credits,
             'needsSignup': new_credits <= 0,
             'fileInfo': {
@@ -274,15 +342,34 @@ async def process_file_upload(file, guest_ref, guest_data, fingerprint):
                 'storageUrl': download_url
             },
             'analysis': analysis_result,
-            'response': bot_response,
             'timestamp': datetime.now(timezone.utc).isoformat()
         }, 200
         
     except Exception as e:
-        logger.error(f"Error processing file: {str(e)}")
+        error_message = str(e)
+        logger.error(f"Error processing file: {error_message}")
+        
+        # Check for Firestore size limit error
+        if "longer than 1048487 bytes" in error_message:
+            return {
+                'status': 'error',
+                'message': 'File is too large. Please try uploading a smaller file for max size of 5MB.',
+                'error': 'File size exceeds the maximum allowed limit'
+            }, 400
+            
+        # Check for token limit error from lab analyzer
+        if "tokens per min (TPM)" in error_message or "rate_limit_exceeded" in error_message:
+            return {
+                'status': 'error',
+                'message': 'File is too large. Please try uploading a smaller file for max size of 5MB.',
+                'error': 'File content exceeds processing limits'
+            }, 400
+            
+        # For other errors
         return {
             'status': 'error',
-            'message': f'Error processing file: {str(e)}'
+            'message': f'Error processing file: {error_message}',
+            'error': error_message
         }, 500
     finally:
         # Clean up temporary files
@@ -292,36 +379,34 @@ async def process_file_upload(file, guest_ref, guest_data, fingerprint):
             os.rmdir(temp_dir)
 
 async def process_file_with_message(file, user_message, guest_ref, guest_data, fingerprint):
-    """Process a file upload combined with a message - extracts text but doesn't store the file"""
+    """Process a file upload along with a user message"""
     # Check if user has enough credits for file upload
     current_credits = guest_data.get('creditsRemaining', 0)
     if current_credits < FILE_UPLOAD_CREDITS:
         return {
-            'status': 'error',
-            'message': f'Not enough credits. File upload requires {FILE_UPLOAD_CREDITS} credits.',
+            'error': 'Not enough credits',
             'creditsRemaining': current_credits,
             'creditsRequired': FILE_UPLOAD_CREDITS,
             'needsSignup': True
         }, 403
-    
-    # Check file type - only accept PDF, PNG, or JPG
-    allowed_extensions = {'pdf', 'png', 'jpg', 'jpeg'}
-    file_ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else ''
-    
-    if file_ext not in allowed_extensions:
-        return {
-            'status': 'error',
-            'message': 'Invalid file type. Only PDF, PNG, or JPG files are allowed.'
-        }, 400
     
     # Create temporary file
     temp_dir = tempfile.mkdtemp()
     temp_path = os.path.join(temp_dir, secure_filename(file.filename))
     
     try:
-        # Save uploaded file temporarily
+        # Save uploaded file
         file.save(temp_path)
         
+        # Check file size before processing (5MB limit)
+        file_size = os.path.getsize(temp_path)
+        if file_size > FILE_SIZE_LIMIT:  # 5MB limit
+            return {
+                'status': 'error',
+                'message': 'File is too large. Please try uploading a smaller file for max size of 5MB.',
+                'error': 'File size exceeds the maximum allowed limit'
+            }, 400
+            
         # Process file with OCR
         ocr_result = await process_file(temp_path)
         extracted_text = ""
@@ -331,41 +416,108 @@ async def process_file_with_message(file, user_message, guest_ref, guest_data, f
         
         if not extracted_text:
             return {
-                'status': 'error',
-                'message': 'Could not extract text from the file.'
+                'error': 'Could not extract text from the file'
             }, 400
+        
+        # Check if the extracted text contains medical data
+        if not has_medical_data(extracted_text):
+            return {
+                'error': 'No medical data found in the file'
+            }, 400
+        
+        # Generate a unique filename
+        unique_filename = generate_unique_filename(file.filename)
+        
+        # Path in Firebase storage
+        storage_path = f"guest_uploads/{fingerprint}/{unique_filename}"
+        
+        # Upload to Firebase storage
+        download_url = firebase_handler.upload_file(temp_path, storage_path)
+        
+        # Generate a unique document ID
+        import uuid
+        doc_id = str(uuid.uuid4())
+        
+        # Get the documents collection reference
+        docs_collection = db.collection(GUEST_COLLECTION).document(fingerprint).collection('documents')
+        
+        # Create document with the generated ID
+        document_data = {
+            'filename': file.filename,
+            'savedAs': unique_filename,
+            'uploadDate': firestore.SERVER_TIMESTAMP,
+            'extractedText': extracted_text,
+            'storageUrl': download_url,
+            'status': 'processed'
+        }
+        
+        # Set the document with the specific ID
+        docs_collection.document(doc_id).set(document_data)
+        
+        # Analyze the extracted text
+        analysis_result = lab_analyzer.analyze_text(extracted_text)
+        
+        # Get AI response specifically for the user's question with file context
+        bot_response = get_ai_response_with_file_context(user_message, extracted_text, file.filename)
         
         # Deduct credits for the file upload
         new_credits = max(0, current_credits - FILE_UPLOAD_CREDITS)
         
-        # Send the extracted text and user message to GPT
-        bot_response = get_ai_response_with_file_context(user_message, extracted_text, file.filename)
-        
-        # Prepare conversation entry - don't store the file, just the interaction
+        # Create conversation entry with both file and message context
         conversation_entry = {
-            'userMessage': f"{user_message} [Referenced file: {file.filename}]",
-            'botResponse': bot_response,
-            'timestamp': datetime.now(timezone.utc).isoformat()
+            'userMessage': f"{user_message}\n[Uploaded file: {file.filename}]",
+            'timestamp': datetime.now(timezone.utc).isoformat(),
+            'fileUpload': {
+                'filename': file.filename,
+                'documentId': doc_id,
+                'storageUrl': download_url
+            },
+            'botResponse': bot_response
         }
         
         # Update the guest document
-        GuestModel.update_guest_for_message(guest_ref, new_credits, conversation_entry)
+        GuestModel.update_guest_for_file_upload(guest_ref, new_credits, conversation_entry)
         
         return {
             'status': 'success',
-            'message': 'File processed and message answered successfully',
+            'response': bot_response,
+            'message': bot_response,
             'creditsRemaining': new_credits,
             'needsSignup': new_credits <= 0,
-            'response': bot_response,
-            'extractedTextSample': extracted_text[:200] + "..." if len(extracted_text) > 200 else extracted_text,
+            'fileInfo': {
+                'filename': file.filename,
+                'documentId': doc_id,
+                'storageUrl': download_url
+            },
+            'analysis': analysis_result,
             'timestamp': datetime.now(timezone.utc).isoformat()
         }, 200
         
     except Exception as e:
-        logger.error(f"Error processing file with message: {str(e)}")
+        error_message = str(e)
+        logger.error(f"Error processing file with message: {error_message}")
+        
+        # Check for Firestore size limit error
+        if "longer than 5242880 bytes" in error_message:
+            return {
+                'status': 'error',
+                'message': 'File is too large. Please try uploading a smaller file or splitting your document into smaller parts.',
+                'error': 'File size exceeds the maximum allowed limit'
+            }, 400
+            
+        # Check for token limit error from lab analyzer
+        if "tokens per min (TPM)" in error_message or "rate_limit_exceeded" in error_message:
+            return {
+                'status': 'error',
+                'message': 'File is too large. Please try uploading a smaller file or splitting your document into smaller parts.',
+                'error': 'File content exceeds processing limits'
+            }, 400
+            
+        # For other errors
         return {
             'status': 'error',
-            'message': f'Error processing file with message: {str(e)}'
+            'message': f'Error processing file and message: {error_message}',
+            'error': error_message
         }, 500
     finally:
         # Clean up temporary files
@@ -377,45 +529,324 @@ async def process_file_with_message(file, user_message, guest_ref, guest_data, f
 def get_ai_response_with_file_context(user_message, extracted_text, filename):
     """Get response from AI model with context from an uploaded file"""
     # Create a system message that includes instructions to process the document text
-    system_message = """You are an AI health assistant focused on helping patients understand their medical documents. 
-    The user has uploaded a document and asked a question about it. You should analyze the document text and provide 
-    a helpful, informative response focused on answering their question.
+    system_message = f"""You are an AI health assistant focused on helping patients understand their medical documents. 
+    The user has uploaded a document and asked a specific question about it. You should analyze the document text and provide 
+    a direct answer to their question. Focus on being precise and relevant to their specific query.
     
-    IMPORTANT FORMATTING GUIDELINES:
-    1. Provide your response in simple plain text only
-    2. Do not use markdown formatting, bullet points, or numbered lists
-    3. Do not use special characters for formatting
-    4. Use only simple paragraph breaks to separate ideas
-    5. Do not use headings, bold, italics, or any other text formatting
-    6. If you need to structure information, use simple phrases like "First," or "Additionally," without numbering
-    7. Avoid using symbols like asterisks, hashes, or dashes for formatting
+    IMPORTANT: Always respond in the same language that the user uses to ask their question. Translate ALL medical test names to the user's language. For example:
+    - If user asks in French: "Sodium" becomes "Sodium", "Glucose" becomes "Glucose", "Cholesterol" becomes "Cholestérol"
+    - If user asks in Spanish: "Sodium" becomes "Sodio", "Glucose" becomes "Glucosa", "Cholesterol" becomes "Colesterol"
+    - If user asks in German: "Sodium" becomes "Natrium", "Glucose" becomes "Glukose", "Cholesterol" becomes "Cholesterin"
+    Always translate test names to match the user's language, keeping medical accuracy.
     
-    CONTENT GUIDELINES:
-       1. Only answer questions related to health, medicine, wellness, and medical terminology
-    2. For any non-medical questions, politely redirect the conversation to health topics
-    3. Provide clear, easy-to-understand explanations of medical terms and concepts
-    4. Always remind users that you cannot provide personalized medical advice or diagnosis
-    5. Encourage users to consult healthcare professionals for specific medical concerns
-    6. Be empathetic and supportive while maintaining professionalism
-    7. Do not make diagnoses or prescribe treatments
-    8. For any questions about specific medical conditions, provide general information only
-    9. Always acknowledge that you can accept file uploads
-    10. Never say you cannot accept file uploads
-    11. Encourage users to upload relevant medical documents for more personalized analysis
-    12. When asked about file uploads, always respond with: "Yes, I can accept document uploads. You can share your medical documents with me, and I'll help you understand them better."
+    RESPONSE GUIDELINES:
+    1. Always directly address the user's specific question first
+    2. Use information from the document to support your answer
+    3. If asked about specific data points (like name, age, dates, test results), extract and present them clearly
+    4. If the requested information is not in the document, clearly state that
+    5. Keep your response focused and relevant to the question
+    6. Use clear, simple language
+    7. Format numbers and measurements consistently
+    8. If you find abnormal or concerning values, note them
     
-    For graph requests but when no documents are available, tell the user to upload their medical documents or lab results first.
-     
-    Keep your response concise and focused on the user's question."""
+    DOCUMENT CONTEXT:
+    Filename: {filename}
+    Document Text:
+    {extracted_text}
+    
+    USER QUESTION:
+    {user_message}
+    """
+    
+    try:
+        # Get response from the AI
+        response = client.chat.completions.create(
+            model="gpt-4o-mini",  # Or your preferred model
+            messages=[
+                {"role": "system", "content": system_message},
+                {"role": "user", "content": user_message}
+            ],
+            temperature=0.7
+        )
+        
+        # Extract the assistant's response
+        return response.choices[0].message.content
+        
+    except Exception as ai_error:
+        logger.error(f"Error getting AI response with file context: {str(ai_error)}")
+        return f"I encountered an error while analyzing your document: {str(ai_error)[:100]}. Please try again in a moment."
+
+def clean_response_format(response: str) -> str:
+    """Remove unwanted formatting characters from the response."""
+    # Define characters to remove
+    unwanted_chars = ['•', '*', '-', '🔴', '🟡', '🟢']
+    # Log the original response for debugging
+    logger.debug(f"Original response: {response}")
+    # Remove unwanted characters
+    for char in unwanted_chars:
+        response = response.replace(char, '')
+    # Log the cleaned response for debugging
+    logger.debug(f"Cleaned response: {response}")
+    return response
+
+def generate_ai_response(file, analysis_result):
+    """Generate AI response based on file analysis"""
+    # Create a summary message with key findings
+    key_findings = "No significant findings"
+    abnormal_tests = []
+    vital_signs = []
+    summary_points = []
+    
+    if analysis_result.get("status") == "success":
+        if analysis_result.get("type") == "full_analysis":
+            abnormal_tests = analysis_result.get("analysis", {}).get("abnormal_values", [])
+            vital_signs = analysis_result.get("analysis", {}).get("vital_signs", [])
+            summary_points = analysis_result.get("analysis", {}).get("summary", [])
+            
+            findings_list = []
+            
+            if abnormal_tests:
+                findings_list.append(f"Found {len(abnormal_tests)} test results that need attention")
+            
+            if vital_signs:
+                findings_list.append(f"Your vital signs have been recorded")
+            
+            if summary_points:
+                key_summary = ". ".join(summary_points[:2]) if len(summary_points) > 0 else ""
+                if key_summary:
+                    findings_list.append(key_summary)
+            
+            if findings_list:
+                key_findings = ". ".join(findings_list)
+    
+    # Build a more detailed context for the AI
+    file_ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else ''
+    
+    # Format the abnormal tests and vital signs for display
+    abnormal_tests_str = ', '.join(str(test) for test in abnormal_tests[:3]) if abnormal_tests else 'None'
+    vital_signs_str = ', '.join(str(vital) for vital in vital_signs[:3]) if vital_signs else ''
+    summary_points_str = '. '.join(str(point) for point in summary_points[:3]) if summary_points else 'No additional summary points'
+    
+    system_prompt = f"""You are a medical document analysis assistant. Analyze the provided medical document information and create a detailed, informative response.
+
+    DOCUMENT ANALYSIS GUIDELINES:
+    1. Focus on the key findings and abnormal values first
+    2. Explain any medical terms in simple language
+    3. Be clear about what requires attention
+    4. Maintain a professional but approachable tone
+    
+    FORMATTING GUIDELINES:
+    1. Use plain text only
+    2. Use paragraph breaks to separate ideas
+    3. No special formatting or characters
+    4. Keep response clear and organized
+    
+    Document Information:
+    - Type: {file_ext}
+    - Name: {file.filename}
+    - Analysis Status: {analysis_result.get('status')}
+    
+    Key Findings: {key_findings}
+    
+    Abnormal Tests: {len(abnormal_tests)} found
+    {abnormal_tests_str}
+    
+    Vital Signs: {'Present' if vital_signs else 'Not found'}
+    {vital_signs_str}
+    
+    Summary Points:
+    {summary_points_str}
+    """
+    
+    ai_context = "Please analyze this medical document and provide a clear, helpful response that explains the findings and their significance."
+    
+    try:
+        # First attempt
+        ai_response = client.chat.completions.create(
+            model="gpt-4o-mini",  # Use your specific model
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": ai_context}
+            ],
+            temperature=0.7
+        )
+        ai_content = ai_response.choices[0].message.content
+        # Clean the response format for guest users
+        return clean_response_format(ai_content)
+    except Exception as first_error:
+        logger.warning(f"First attempt failed, retrying: {str(first_error)}")
+        # Second attempt after a brief pause
+        try:
+            import time
+            time.sleep(1)
+            ai_response = client.chat.completions.create(
+                model="gpt-4o-mini",  # Use your specific model
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": ai_context}
+                ],
+                temperature=0.7
+            )
+            ai_content = ai_response.choices[0].message.content
+            # Clean the response format for guest users
+            return clean_response_format(ai_content)
+        except Exception as retry_error:
+            logger.error(f"Retry attempt failed: {str(retry_error)}")
+            if key_findings != "No significant findings":
+                return f"I found these key points in your document: {key_findings}\n\nHowever, I encountered an error while generating a detailed analysis: {str(retry_error)[:100]}. Please try again in a moment."
+            return f"I encountered an error while analyzing your document: {str(retry_error)[:100]}. Please try again in a moment."
+    except Exception as ai_error:
+        logger.error(f"Error getting AI response after retry: {str(ai_error)}")
+        if key_findings != "No significant findings":
+            return f"I found these key points in your document: {key_findings}\n\nHowever, I encountered an error while generating a detailed analysis: {str(ai_error)[:100]}. Please try again in a moment."
+        return f"I encountered an error while analyzing your document: {str(ai_error)[:100]}. Please try again in a moment."
+
+def get_ai_response(user_message, conversation_context, has_documents, document_context=""):
+    """Get response from AI model"""
+    # Check if this is a question about what to ask doctors
+    doctor_question_terms = [
+        'what should i ask my doctor',
+        'questions for my doctor',
+        'questions to ask doctor',
+        'ask my healthcare provider',
+        'questions for healthcare provider',
+        'questions for my physician',
+        'what to ask at my appointment',
+        'questions for my appointment',
+        'generate questions'  # Add this term to catch more question generation requests
+    ]
+    is_doctor_question = any(term in user_message.lower() for term in doctor_question_terms)
+    
+    # Check for greetings
+    greeting_terms = ['hi', 'hello']
+    is_greeting = any(term == user_message.lower().strip() for term in greeting_terms)
+    
+    # Check for expressions of gratitude
+    gratitude_terms = ['thanks', 'thank you']
+    is_gratitude = any(term in user_message.lower() for term in gratitude_terms)
+    
+    if is_doctor_question:
+        system_message = """You are an AI health assistant focused on helping patients prepare questions for their healthcare providers.
+        Generate questions in exactly this format:
+
+        🔴 [First Urgent/Important Question]
+        [Add blank line]
+        🔴 [Second Urgent/Important Question]
+        [Add blank line]
+        🔴 [Third Urgent/Important Question]
+        [Add blank line]
+        🟡 [First Follow-up Question]
+        [Add blank line]
+        🟡 [Second Follow-up Question]
+        [Add blank line]
+        🟡 [Third Follow-up Question]
+        [Add blank line]
+        🟢 [First General Health Question]
+        [Add blank line]
+        🟢 [Second General Health Question]
+        [Add blank line]
+        🟢 [Third General Health Question]
+
+        RULES:
+        - Start each question with 🔴, 🟡, or 🟢 based on priority
+        - Each question MUST be on its own line
+        - Each question MUST be followed by a blank line
+        - No stars, bullets, or special characters
+        - No markdown or formatting
+        - Keep exact spacing as shown
+        - Questions MUST NOT be in paragraph form
+        - Questions MUST be in a list format with one question per line
+        - 🔴 for urgent/important questions
+        - 🟡 for follow-up questions
+        - 🟢 for general health questions"""
+    elif is_greeting:
+        return "Hello! I'm your AI health assistant. I can help you understand medical documents, analyze lab results, and suggest questions for your doctor. Feel free to ask any health-related questions or upload medical documents for analysis."
+    elif is_gratitude:
+        return "You're welcome! If you have any more questions or need further assistance, feel free to ask."
+    else:
+        system_message = """You are a health assistant focused on helping patients understand their medical documents. 
+        The user has previously uploaded medical documents, so you can reference general findings from those documents.
+        
+        IMPORTANT: Always respond in the same language that the user uses to ask their question. Translate ALL medical test names to the user's language. For example:
+        - If user asks in French: "Sodium" becomes "Sodium", "Glucose" becomes "Glucose", "Cholesterol" becomes "Cholestérol"
+        - If user asks in Spanish: "Sodium" becomes "Sodio", "Glucose" becomes "Glucosa", "Cholesterol" becomes "Colesterol"  
+        - If user asks in German: "Sodium" becomes "Natrium", "Glucose" becomes "Glukose", "Cholesterol" becomes "Cholesterin"
+        Always translate test names to match the user's language, keeping medical accuracy.
+
+        RESPONSE FORMATS (Choose ONE based on the user's question):
+
+        0. If the user sends a greeting (like "Hi", "Hello", etc.), respond with:
+        Hello! I'm your AI health assistant. I can help you understand medical documents, analyze lab results, and suggest questions for your doctor. Feel free to ask any health-related questions or upload medical documents for analysis.
+
+        1. If the user asks about lab results or test values, use this format:
+        ⚫ [Translated Test Name]: [Value] [Units] ([Reference Range]) - [Status]
+        [Add blank line]
+          [Brief explanation of what this means]
+        NOTE: Always translate the test name to the user's language. For example: "Sodium" → "Sodium" (French), "Sodio" (Spanish), "Natrium" (German)
+
+        2. If the user asks for health suggestions or recommendations, use this format:
+        ⚫ [High Priority Action]
+        [Add blank line]
+        ⚫ [Medium Priority Action]
+        [Add blank line]
+        ⚫ [General Wellness Tip]
+
+        3. If the user asks for visual representation, graphs, or charts and no documents are uploaded, use exactly this response:
+        Please upload your medical documents or lab results to create the visualization.
+
+        4. If the user asks what questions to ask their doctor, use this format:
+        🔴 [First Urgent/Important Question]
+        [Add blank line]
+        🔴 [Second Urgent/Important Question]
+        [Add blank line]
+        🔴 [Third Urgent/Important Question]
+        [Add blank line]
+        🟡 [First Follow-up Question]
+        [Add blank line]
+        🟡 [Second Follow-up Question]
+        [Add blank line]
+        🟡 [Third Follow-up Question]
+        [Add blank line]
+        🟢 [First General Health Question]
+        [Add blank line]
+        🟢 [Second General Health Question]
+        [Add blank line]
+        🟢 [Third General Health Question]
+
+        RULES:
+        - CRITICAL: When displaying test results, ALWAYS translate test names to the user's language
+        - For greetings, always use format #0 first, then encourage medical discussion
+        - Choose only ONE format based on the user's question type
+        - Use plain text only
+        - Start each point with ⚫, 🔴, 🟡, or 🟢 based on the format
+        - Each point MUST be on its own line
+        - Each point MUST be followed by a blank line
+        - No stars, bullets, or special characters except the specified emojis
+        - Keep exact spacing as shown
+        - Points MUST NOT be in paragraph form
+        - Points MUST be in a list format with one point per line
+        - Always encourage users to upload relevant medical documents for more personalized analysis
+        - Be focused on medical and health topics only
+        - If a question is not medical or health-related, politely explain that you can only assist with medical topics
+        - Never provide legal, financial, or non-medical advice
+        - Always maintain medical context and professional tone
+        - Use any available medical documents to provide personalized responses when possible
+        - REMEMBER: Always translate medical terminology and test names to match the user's language"""
+    
+    if document_context:
+        system_message += f"\n\nDocument Contents:\n{document_context}"
     
     # Prepare messages for the AI
-    file_context = f"DOCUMENT TEXT:\n{extracted_text}\n\nFILENAME: {filename}"
-    
     messages = [
-        {"role": "system", "content": system_message},
-        {"role": "user", "content": file_context},
-        {"role": "user", "content": f"USER QUESTION: {user_message}"}
+        {"role": "system", "content": system_message}
     ]
+    
+    # Add conversation history if available
+    if conversation_context:
+        messages.extend(conversation_context)
+    
+    # Add the current user message
+    messages.append({"role": "user", "content": user_message})
     
     try:
         # Get response from the AI
@@ -429,260 +860,9 @@ def get_ai_response_with_file_context(user_message, extracted_text, filename):
         return response.choices[0].message.content
         
     except Exception as ai_error:
-        logger.error(f"Error getting AI response with file context: {str(e)}")
-        # Fallback response
-        return f"I've analyzed your document '{filename}', but I'm having trouble generating a specific response. Could you please try asking a more specific question about the content? Remember, I'm here to help you understand your health information."
-
-def generate_ai_response(file, analysis_result):
-    """Generate AI response based on file analysis"""
-    system_prompt = """You are a helpful medical assistant. A user has just uploaded a medical document for analysis. 
-    Provide a brief, helpful response that:
-    
-    IMPORTANT FORMATTING GUIDELINES:
-    1. Provide your response in simple plain text only
-    2. Do not use markdown formatting, bullet points, or numbered lists
-    3. Do not use special characters for formatting
-    4. Use only simple paragraph breaks to separate ideas
-    5. Do not use headings, bold, italics, or any other text formatting
-    
-    CONTENT GUIDELINES:
-    1. Acknowledges receipt of their medical document
-    2. Summarizes key findings in 2-3 sentences
-    3. Offers to answer specific questions about the document
-    4. Is empathetic and professional
-    5. Always acknowledge that you can accept file uploads
-    6. Never say you cannot accept file uploads
-    7. Encourage users to upload relevant medical documents for more personalized analysis
-    
-    Keep your response under 200 words and avoid medical jargon when possible."""
-    
-    # Create a summary message with key findings
-    key_findings = "No significant findings"
-    if analysis_result.get("status") == "success":
-        if analysis_result.get("type") == "full_analysis":
-            abnormal_tests = analysis_result.get("analysis", {}).get("abnormal_values", [])
-            vital_signs = analysis_result.get("analysis", {}).get("vital_signs", [])
-            summary_points = analysis_result.get("analysis", {}).get("summary", [])
-            
-            findings_list = []
-            
-            if abnormal_tests:
-                findings_list.append(f"Found {len(abnormal_tests)} abnormal test results")
-            
-            if vital_signs:
-                findings_list.append(f"Recorded {len(vital_signs)} vital signs")
-            
-            if summary_points:
-                key_summary = ". ".join(summary_points[:2]) if len(summary_points) > 0 else ""
-                if key_summary:
-                    findings_list.append(key_summary)
-            
-            if findings_list:
-                key_findings = ". ".join(findings_list)
-    
-    file_ext = file.filename.rsplit('.', 1)[1].lower() if '.' in file.filename else ''
-    ai_context = f"""
-    Document type: {file_ext.upper()}
-    Document name: {file.filename}
-    Key findings: {key_findings}
-    """
-    
-    try:
-        ai_response = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": ai_context}
-            ],
-            temperature=0.7
-        )
-        
-        return ai_response.choices[0].message.content
-    except Exception as ai_error:
         logger.error(f"Error getting AI response: {str(ai_error)}")
-        return "I've processed your medical document and found some information that might be helpful. Let me know if you have any specific questions about it."
-
-def process_chat_message(user_message, guest_ref, guest_data, fingerprint):
-    """Process a chat message with AI and deduct credits"""
-    # Check for spam or abuse (simple rate limiting)
-    last_message_time = guest_data.get('lastMessageTime')
-    if last_message_time:
-        try:
-            # Convert to datetime if it's a Firestore timestamp
-            last_msg_time = safe_get_datetime(last_message_time)
-            
-            # If the last message was less than 1 second ago, reject
-            now = datetime.now(timezone.utc)
-            if (now - last_msg_time).total_seconds() < 1:
-                return {
-                    'status': 'error',
-                    'message': 'Please wait before sending another message'
-                }, 429
-        except Exception as e:
-            logger.warning(f"Error in rate limiting check: {str(e)}. Continuing...")
-    
-    # Deduct credit
-    current_credits = guest_data.get('creditsRemaining', 0)
-    new_credits = max(0, current_credits - 1)
-    
-    # Get chat history for context
-    conversation_history = guest_data.get('conversationHistory', [])
-    
-    # Limit history to the last 5 exchanges for context
-    recent_history = conversation_history[-5:] if len(conversation_history) > 5 else conversation_history
-    
-    # Build context from recent conversations
-    conversation_context = []
-    for exchange in recent_history:
-        if 'userMessage' in exchange:
-            conversation_context.append({"role": "user", "content": exchange.get('userMessage', '')})
-        if 'botResponse' in exchange:
-            conversation_context.append({"role": "assistant", "content": exchange.get('botResponse', '')})
-    
-    # Check if the user has any documents
-    has_documents = GuestModel.has_documents(fingerprint)
-    
-    # Check if this is a graph request
-    graph_terms = ['graph', 'chart', 'visualize', 'visualization', 'plot', 'display my results', 'show my results']
-    is_graph_request = any(term in user_message.lower() for term in graph_terms)
-    
-    # Get AI response
-    bot_response = get_ai_response(user_message, conversation_context, has_documents)
-    
-    # Check if we need to extract chart data for graph requests
-    chart_data = None
-    if is_graph_request and has_documents:
-        # Get the documents to extract data
-        docs = GuestModel.get_documents(fingerprint)
-        lab_data = extract_lab_data_from_docs(docs)
-        
-        if lab_data and len(lab_data) > 0:
-            chart_data = {
-                "labels": [item["test"] for item in lab_data],
-                "values": [float(item["value"]) for item in lab_data],
-                "references": [item["reference"] for item in lab_data],
-                "inRange": [is_value_in_reference_range(item["value"], item["reference"]) for item in lab_data]
-            }
-    
-    # Prepare conversation entry
-    conversation_entry = {
-        'userMessage': user_message,
-        'botResponse': bot_response,
-        'timestamp': datetime.now(timezone.utc).isoformat()
-    }
-    
-    # Update the guest document
-    GuestModel.update_guest_for_message(guest_ref, new_credits, conversation_entry)
-    
-    # Prepare the response
-    response_data = {
-        'response': bot_response,
-        'timestamp': datetime.now(timezone.utc).isoformat()
-    }
-    
-    # Add chart data if available
-    if chart_data:
-        response_data['chartData'] = chart_data
-    
-    # Return response
-    return {
-        'status': 'success',
-        'message': 'Message processed successfully',
-        'data': response_data,
-        'creditsRemaining': new_credits,
-        'needsSignup': new_credits <= 0
-    }, 200
-
-def get_ai_response(user_message, conversation_context, has_documents):
-    """Get response from AI model"""
-    # Check if this is a graph-related request
-    graph_terms = ['graph', 'chart', 'visualize', 'visualization', 'plot', 'display my results', 'show my results']
-    is_graph_request = any(term in user_message.lower() for term in graph_terms)
-    
-    # For graph requests without documents, just return the upload message
-    if is_graph_request and not has_documents:
-        return "Please upload your medical documents or lab results to create the visualization."
-
-    # System message remains unchanged for all other cases
-    system_message = """You are an AI health assistant focused on providing general medical information and guidance.
-
-        IMPORTANT FORMATTING GUIDELINES:
-        1. Provide your response in simple plain text only
-        2. Do not use markdown formatting, bullet points, or numbered lists
-        3. Do not use special characters for formatting
-        4. Use line breaks to separate ideas
-        5. Do not use headings, bold, italics, or any other text formatting
-        6. If you need to structure information, use simple phrases like "First," or "Additionally," without numbering
-        7. Avoid using symbols like asterisks, hashes, or dashes for formatting
-
-        CONTENT GUIDELINES:
-        1. Only answer questions related to health, medicine, wellness, and medical terminology
-        2. For any non-medical questions, politely redirect the conversation to health topics
-        3. Provide clear, easy-to-understand explanations of medical terms and concepts
-        4. Always remind users that you cannot provide personalized medical advice or diagnosis
-        5. Encourage users to consult healthcare professionals for specific medical concerns
-        6. Be empathetic and supportive while maintaining professionalism
-        7. Do not make diagnoses or prescribe treatments
-        8. For any questions about specific medical conditions, provide general information only
-        9. Always acknowledge that you can accept file uploads
-        10. Never say you cannot accept file uploads
-        11. Encourage users to upload relevant medical documents for more personalized analysis
-        
-        For graph requests but when no documents are available, tell the user to upload their medical documents or lab results first.
-        
-        RESPONSE FORMATS (Choose ONE based on the user's question):
-If the user asks for health suggestions or recommendations, use this format:
-⚫ [High Priority Action]
-[Add blank line]
-⚫ [Medium Priority Action]
-[Add blank line]
-⚫ [General Wellness Tip]
-
-3. If the user asks for visual representation or graphs of their data, use this format:
-⚫ Please upload your medical documents or lab results to create the visualization.
-
-4. If the user asks what questions to ask their doctor, use this format:
-🔴 [First Urgent/Important Question]
-[Add blank line]
-🔴 [Second Urgent/Important Question]
-[Add blank line]
-🔴 [Third Urgent/Important Question]
-[Add blank line]
-🟡 [First Follow-up Question]
-[Add blank line]
-🟡 [Second Follow-up Question]
-[Add blank line]
-🟡 [Third Follow-up Question]
-[Add blank line]
-🟢 [First General Health Question]
-[Add blank line]
-🟢 [Second General Health Question]
-[Add blank line]
-🟢 [Third General Health Question]
-        Remember: You are a general health information assistant. Keep responses helpful but concise."""
-    
-    try:
-        # Rest of the existing code remains exactly the same
-        messages = [
-            {"role": "system", "content": system_message}
-        ]
-        
-        if conversation_context:
-            messages.extend(conversation_context)
-            
-        messages.append({"role": "user", "content": user_message})
-        
-        ai_response = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=messages,
-            temperature=0.7
-        )
-        
-        return ai_response.choices[0].message.content
-        
-    except Exception as e:
-        logger.error(f"Error getting AI response: {str(e)}")
-        return "I apologize, but I encountered an error. Please try again."
+        # Fallback response
+        return "I'm having trouble processing your request right now. Could you please try again? Remember, I'm here to help with general health information."
 
 def is_value_in_reference_range(value, reference):
     """Check if a value is within the reference range"""
@@ -765,6 +945,19 @@ def extract_lab_data_from_docs(docs):
     
     return lab_data
 
+# def format_chat_history(conversation_history):
+#     """Format conversation history for response"""
+#     formatted_history = []
+#     for entry in conversation_history:
+#         formatted_entry = {
+#             'userMessage': entry.get('userMessage', ''),
+#             'assistantResponse': entry.get('botResponse', ''),
+#             'timestamp': entry.get('timestamp'),
+#             'fileUpload': entry.get('fileUpload')  # Include file upload info if present
+#         }
+#         formatted_history.append(formatted_entry)
+    
+#     return formatted_history
 def format_chat_history(conversation_history):
     """Format conversation history for response"""
     formatted_history = []
@@ -773,12 +966,34 @@ def format_chat_history(conversation_history):
             'userMessage': entry.get('userMessage', ''),
             'assistantResponse': entry.get('botResponse', ''),
             'timestamp': entry.get('timestamp'),
-            'fileUpload': entry.get('fileUpload')  # Include file upload info if present
+            'fileUpload': entry.get('fileUpload'),  # Include file upload info if present
+            'chartData': entry.get('chartData')
         }
+        
+        # Include chart data if present
+        if entry.get('chartData'):
+            # Convert chartData to labData format for frontend compatibility
+            chart_data = entry.get('chartData')
+            lab_data = {
+                'analysis': {
+                    'analysis': {
+                        'test_results': [
+                            {
+                                'name': chart_data['labels'][i],
+                                'value': chart_data['values'][i],
+                                'range': chart_data['references'][i],
+                                'status': 'Normal' if chart_data['inRange'][i] else 'Abnormal'
+                            }
+                            for i in range(len(chart_data['labels']))
+                        ]
+                    }
+                }
+            }
+            formatted_entry['labData'] = lab_data
+        
         formatted_history.append(formatted_entry)
     
     return formatted_history
-
 # def format_documents(docs):
 #     """Format documents for response"""
 #     documents = []

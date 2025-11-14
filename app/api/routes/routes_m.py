@@ -11,6 +11,9 @@ from flask import Blueprint, request, jsonify
 from werkzeug.utils import secure_filename
 import tempfile
 import json
+from .services.guest_services import generate_ai_response
+import re
+from app.config import FILE_SIZE_LIMIT
 
 logger = logging.getLogger(__name__)
 
@@ -33,16 +36,21 @@ async def upload_files():
         "file_details": []
     }
 
-    auth_header = request.headers.get('Authorization')
-    if not auth_header:
-        return jsonify({"error": "No authorization header"}), 401
+    auth_header = request.headers.get('Authorization', '')
+    if not auth_header.startswith('Bearer '):
+        return jsonify({"error": "Missing Bearer token"}), 401
 
     try:
-        token = auth_header.split(' ')[1]
+        token = auth_header.split(' ', 1)[1]
         decoded_token = auth.verify_id_token(token)
         user_id = decoded_token['uid']
         response_data["user_id"] = user_id
+    except IndexError:
+        return jsonify({"error": "Invalid Authorization header format"}), 401
+    except Exception as e:
+        return jsonify({"error": "Invalid or expired token"}), 401
 
+    try:
         if 'files' not in request.files:
             return jsonify({"error": "No files uploaded"}), 400
 
@@ -64,11 +72,22 @@ async def upload_files():
             if not file or not file.filename:
                 continue
 
+            temp_dir = None
+            temp_path = None
+            
             try:
                 temp_dir = tempfile.mkdtemp()
                 temp_path = os.path.join(temp_dir, secure_filename(file.filename))
                 file.save(temp_path)
-
+                file.close()  # Close the uploaded file
+                
+                # Check file size before processing (5MB limit)
+                file_size = os.path.getsize(temp_path)
+                if file_size > FILE_SIZE_LIMIT:  # 5MB limit
+                    response_data["message"] = "File is too large. Please try uploading a smaller file or splitting your document into smaller parts."
+                    response_data["skipped_files"] = [file.filename]
+                    return jsonify(response_data), 400
+                
                 ocr_result = await process_file(temp_path)
 
                 extracted_text = ""
@@ -80,38 +99,65 @@ async def upload_files():
                         combined_text.append(extracted_text)
                         
                         unique_filename = generate_unique_filename(file.filename)
-                        
                         cloud_path = f"uploads/{user_id}/{unique_filename}"
-                        download_url = firebase_handler.upload_file(temp_path, cloud_path)
+                        logger.info(f"Uploading file to Firebase: {cloud_path}")
                         
-                        doc_ref = db.collection('users').document(user_id).collection('documents').add({
+                        # Create document reference first
+                        doc_ref = db.collection('users').document(user_id).collection('documents').document()
+                        
+                        # Set initial document data
+                        doc_data = {
                             'filename': file.filename,
                             'savedAs': unique_filename,
                             'uploadDate': firestore.SERVER_TIMESTAMP,
                             'extractedText': extracted_text,
+                            'status': 'processing'
+                        }
+                        # Save document first
+                        doc_ref.set(doc_data)
+                        medical_files.append(file.filename)
+                        
+                        # Then try upload
+                        download_url = firebase_handler.upload_file(temp_path, cloud_path)
+                        logger.info(f"File uploaded successfully, URL: {download_url}")
+                        
+                        # Update with storage URL
+                        doc_ref.update({
                             'storageUrl': download_url,
                             'status': 'processed'
                         })
-                        medical_files.append(file.filename)
                         
-                        # Add the document ID to the response
                         response_data["file_details"].append({
                             "filename": file.filename,
                             "storageUrl": download_url,
                             "extractedText": extracted_text,
-                            "documentId": doc_ref.id  # Include document ID in response
+                            "documentId": doc_ref.id
                         })
-                        
                     else:
                         skipped_files.append(file.filename)
             except Exception as e:
-                logger.error(f"Error processing file {file.filename}: {str(e)}")
-                skipped_files.append(file.filename)
+                error_message = str(e)
+                logger.error(f"Error processing file: {error_message}")
+                
+                if "longer than 1048487 bytes" in error_message:
+                    skipped_files.append(file.filename)
+                    response_data["message"] = "File is too large. Please try uploading a smaller file or splitting your document into smaller parts."
+                else:
+                    skipped_files.append(file.filename)
             finally:
+                # Close and cleanup files
                 if temp_path and os.path.exists(temp_path):
-                    os.remove(temp_path)
+                    try:
+                        os.close(os.open(temp_path, os.O_RDONLY))  # Force close any remaining file handles
+                        os.remove(temp_path)
+                    except Exception as e:
+                        logger.error(f"Error removing temporary file: {str(e)}")
+                
                 if temp_dir and os.path.exists(temp_dir):
-                    os.rmdir(temp_dir)
+                    try:
+                        os.rmdir(temp_dir)
+                    except Exception as e:
+                        logger.error(f"Error removing temporary directory: {str(e)}")
 
         response_data["medical_files"] = medical_files
         response_data["skipped_files"] = skipped_files
@@ -157,6 +203,7 @@ async def upload_files():
                         latest_doc.reference.update(update_data)
                         logger.info("Updated existing lab results document")
                         lab_ref = latest_doc.reference
+                        lab_id = latest_doc.id
                     else:
                         lab_result_data = {
                             'uploadDate': firestore.SERVER_TIMESTAMP,
@@ -167,37 +214,145 @@ async def upload_files():
                             'summary': new_lab_data.get('summary', []),
                             'status': 'processed'
                         }
-                        lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
+                        result = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
+                        timestamp, doc_ref = result
+                        lab_id = doc_ref.id
                         logger.info("Created new lab results document")
                     
-                    analysis_result["lab_result_id"] = lab_ref.id
+                    # Don't modify the original analysis_result object to avoid JSON serialization issues
+                    lab_result_id = lab_id
+                    
+                    # Generate AI response based on the analysis
+                    bot_response = generate_ai_response(files[0], analysis_result)  # Using first file for metadata
+                    
+                    # Store the chat response in user's chat history
+                    chat_doc = {
+                        'timestamp': firestore.SERVER_TIMESTAMP,
+                        'userMessage': f"[Uploaded files: {', '.join(medical_files)}]",
+                        'assistantResponse': bot_response,
+                        'userId': user_id,
+                        'fileUpload': {
+                            'files': medical_files,
+                            'documentIds': [detail['documentId'] for detail in response_data['file_details']]
+                        }
+                    }
+                    
+                    db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
+                    
+                    # Keep existing response data and update with new data
+                    response_data.update({
+                        "analysis": {
+                            "analysis": {
+                                "test_results": new_lab_data.get('test_results', []),
+                                "abnormal_values": new_lab_data.get('abnormal_values', []),
+                                "vital_signs": new_lab_data.get('vital_signs', []),
+                                "summary": new_lab_data.get('summary', []),
+                                "loinc_reference": new_lab_data.get('loinc_reference', []),
+                                "medical_images": []
+                            },
+                            "lab_result_id": lab_result_id,
+                            "status": "success",
+                            "type": "full_analysis"
+                        },
+                        "bot_response": bot_response,
+                        "medical_files": [file.filename for file in files],  # Add all processed files to medical_files
+                        "message": bot_response,  # Use bot response as message
+                        "skipped_files": [],  # Clear skipped files since we processed them
+                        "total_files": len(files),
+                        "user_id": user_id
+                    })
+
                 except Exception as e:
                     logger.error(f"Error storing lab results: {str(e)}")
-                    analysis_result["lab_storage_error"] = str(e)
+                    response_data.update({
+                        "analysis": {
+                            "analysis": {
+                                "test_results": [],
+                                "abnormal_values": [],
+                                "vital_signs": [],
+                                "summary": [],
+                                "loinc_reference": [],
+                                "medical_images": []
+                            },
+                            "status": "error",
+                            "type": "error",
+                            "error": str(e)
+                        },
+                        "bot_response": f"Error processing results: {str(e)}",
+                        "message": f"Error processing results: {str(e)}",
+                        "medical_files": [],
+                        "skipped_files": [file.filename for file in files],  # Add failed files to skipped
+                        "total_files": len(files)
+                    })
             else:
-                logger.warning(f"Analysis not successful. Status: {analysis_result.get('status')}")
-            
-            response_data["analysis"] = analysis_result
-            response_data["message"] = "Files processed successfully with medical data analysis"
-
+                response_data.update({
+                    "analysis": {
+                        "analysis": {
+                            "test_results": [],
+                            "abnormal_values": [],
+                            "vital_signs": [],
+                            "summary": [],
+                            "loinc_reference": [],
+                            "medical_images": []
+                        },
+                        "status": "error",
+                        "type": "error",
+                        "error": "Analysis not successful"
+                    },
+                    "bot_response": "Analysis was not successful. Please try again.",
+                    "message": "Analysis was not successful, Please try uploading any other file.",
+                    "medical_files": [],
+                    "skipped_files": [file.filename for file in files],  # Add failed files to skipped
+                    "total_files": len(files)
+                })
         else:
-            response_data["message"] = "No medical data found in the uploaded files"
-            response_data["analysis"] = {
-                "status": "success",
-                "message": "No medical data found to analyze",
+            response_data.update({
                 "analysis": {
-                    "test_results": [],
-                    "abnormal_values": [],
-                    "vital_signs": [],
-                    "summary": []
-                }
-            }
+                    "analysis": {
+                        "test_results": [],
+                        "abnormal_values": [],
+                        "vital_signs": [],
+                        "summary": [],
+                        "loinc_reference": [],
+                        "medical_images": []
+                    },
+                    "status": "success",
+                    "type": "no_medical_data"
+                },
+                "bot_response": "I've reviewed the uploaded files but couldn't find any medical data to analyze. Please make sure to upload medical documents such as lab reports, test results, or medical records for analysis.",
+                "message": "No medical data found in the uploaded files",
+                "medical_files": [],
+                "skipped_files": [file.filename for file in files],  # Add non-medical files to skipped
+                "total_files": len(files)
+            })
 
         return jsonify(response_data), 200
 
     except Exception as e:
         logger.error(f"Error in upload_files: {str(e)}")
-        return jsonify({"error": str(e)}), 500
+        return jsonify({
+            "analysis": {
+                "analysis": {
+                    "test_results": [],
+                    "abnormal_values": [],
+                    "vital_signs": [],
+                    "summary": [],
+                    "loinc_reference": [],
+                    "medical_images": []
+                },
+                "status": "error",
+                "type": "error",
+                "error": str(e)
+            },
+            "bot_response": f"An error occurred: {str(e)}",
+            "file_details": [],
+            "files": [],
+            "medical_files": [],
+            "message": str(e),
+            "skipped_files": [],
+            "total_files": 0,
+            "user_id": user_id
+        }), 500
 
 @routes_blueprint.route('/documents', methods=['GET'])
 def get_user_documents():
@@ -224,16 +379,31 @@ def get_user_documents():
             doc_data = doc.to_dict()
             # Add the document ID to each document
             doc_data['id'] = doc.id
+            
             # Convert Firebase timestamp to string if needed
-            if 'uploadDate' in doc_data and isinstance(doc_data['uploadDate'], (firestore.SERVER_TIMESTAMP, firestore.Timestamp)):
-                doc_data['date'] = doc_data['uploadDate'].strftime('%B %d, %Y') if hasattr(doc_data['uploadDate'], 'strftime') else str(doc_data['uploadDate'])
+            upload_date = doc_data.get('uploadDate')
+            date_str = None
+            
+            if upload_date:
+                try:
+                    # Convert to datetime if it has the datetime attribute
+                    if hasattr(upload_date, 'datetime'):
+                        date_str = upload_date.datetime().strftime('%B %d, %Y')
+                    # If it's already a datetime object
+                    elif hasattr(upload_date, 'strftime'):
+                        date_str = upload_date.strftime('%B %d, %Y')
+                    else:
+                        date_str = str(upload_date)
+                except Exception as e:
+                    logger.error(f"Error formatting date: {str(e)}")
+                    date_str = str(upload_date)
             
             # Add all needed fields for frontend display
             documents.append({
                 'id': doc.id,
                 'name': doc_data.get('filename', ''),
                 'type': 'pdf' if doc_data.get('filename', '').lower().endswith('.pdf') else 'image',
-                'date': doc_data.get('date', ''),
+                'date': date_str,
                 'status': doc_data.get('status', 'Processed'),
                 'storageUrl': doc_data.get('storageUrl', ''),
                 'extractedText': doc_data.get('extractedText', '')
@@ -605,4 +775,129 @@ def generate_questions(user_id):
         return jsonify({
             'status': 'error',
             'error': str(e)
+        }), 500
+
+@routes_blueprint.route('/get-latest-lab-data', methods=['GET'])
+def get_latest_lab_data():
+    auth_header = request.headers.get('Authorization', '')
+    if not auth_header.startswith('Bearer '):
+        return jsonify({"error": "Missing Bearer token"}), 401
+
+    try:
+        token = auth_header.split(' ', 1)[1]
+        decoded_token = auth.verify_id_token(token)
+        user_id = decoded_token['uid']
+    except IndexError:
+        return jsonify({"error": "Invalid Authorization header format"}), 401
+    except Exception as e:
+        return jsonify({"error": "Invalid or expired token"}), 401
+
+    try:
+        # Get limit parameter for documents (used when called from graph requests)
+        limit = request.args.get('limit', '1')
+        try:
+            limit = int(limit)
+            # Limit to reasonable bounds
+            limit = max(1, min(limit, 5))  # Between 1 and 5
+        except (ValueError, TypeError):
+            limit = 1
+
+        # Get the latest lab results for the user
+        lab_results_ref = db.collection('users').document(user_id).collection('labResults')\
+            .order_by('uploadDate', direction=firestore.Query.DESCENDING).limit(limit)
+        
+        lab_docs = lab_results_ref.get()
+        if not lab_docs or len(list(lab_docs)) == 0:
+            return jsonify({
+                "analysis": {
+                    "analysis": {
+                        "test_results": [],
+                        "abnormal_values": [],
+                        "vital_signs": [],
+                        "summary": [],
+                        "loinc_reference": [],
+                        "medical_images": []
+                    },
+                    "status": "success",
+                    "type": "no_data"
+                },
+                "bot_response": "No lab results found. Please upload your medical documents for analysis.",
+                "file_details": [],
+                "files": [],
+                "medical_files": [],
+                "message": "No lab results found",
+                "skipped_files": [],
+                "total_files": 0,
+                "user_id": user_id
+            }), 200
+
+        latest_doc = list(lab_docs)[0]
+        lab_data = latest_doc.to_dict()
+
+        # Get only the latest source document
+        source_documents = lab_data.get('sourceDocuments', [])
+        latest_source = source_documents[-1] if source_documents else None
+
+        # Format the response in the same structure as file upload response
+        test_results = []
+        for result in lab_data.get('testResults', []):
+            test_results.append({
+                "name": result.get('name', ''),
+                "value": result.get('value', ''),
+                "units": result.get('units', ''),
+                "range": result.get('range', ''),
+                "status": result.get('status', 'Normal'),
+                "loinc": result.get('loinc', '')
+            })
+
+        response_data = {
+            "analysis": {
+                "analysis": {
+                    "test_results": test_results,
+                    "abnormal_values": lab_data.get('abnormalValues', []),
+                    "vital_signs": lab_data.get('vitalSigns', []),
+                    "summary": lab_data.get('summary', []),
+                    "loinc_reference": lab_data.get('loincReference', []),
+                    "medical_images": []
+                },
+                "lab_result_id": latest_doc.id,
+                "status": "success",
+                "type": "full_analysis"
+            },
+            "bot_response": "Here are your latest lab results.",
+            "file_details": [],
+            "files": [],
+            "medical_files": [latest_source] if latest_source else [],
+            "message": "Files processed successfully with medical data analysis",
+            "skipped_files": [],  # Empty array as shown in screenshot
+            "total_files": 1,
+            "user_id": user_id
+        }
+
+        return jsonify(response_data), 200
+
+    except Exception as e:
+        logger.error(f"Error fetching latest lab data: {str(e)}")
+        return jsonify({
+            "analysis": {
+                "analysis": {
+                    "test_results": [],
+                    "abnormal_values": [],
+                    "vital_signs": [],
+                    "summary": [],
+                    "loinc_reference": [],
+                    "medical_images": []
+                },
+                "status": "error",
+                "type": "error",
+                "error": str(e)
+            },
+            "bot_response": f"An error occurred: {str(e)}",
+            "file_details": [],
+            "files": [],
+            "medical_files": [],
+            "message": str(e),
+            "skipped_files": [],
+            "total_files": 0,
+            "user_id": user_id
         }), 500

@@ -5,8 +5,7 @@ migration_service.py - Service for migrating guest user data to registered users
 import logging
 from datetime import datetime, timezone
 from firebase_admin import firestore, storage
-from app.models.guest_models import GuestModel, ensure_collection_exists
-
+from app.api.routes.models.guest_models import GuestModel, ensure_collection_exists
 logger = logging.getLogger(__name__)
 db = firestore.client()
 

@@ -4,6 +4,9 @@ from firebase_admin import firestore, auth
 from openai import OpenAI
 import os
 import json
+import re
+from .helper_functions import check_prompt_safety
+import requests
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -47,21 +50,227 @@ def chat_with_assistant(user_id):
             logger.error("No message provided")
             return jsonify({'error': 'No message provided'}), 400
 
+        # Check for greetings and gratitude
+        greeting_terms = ['hi', 'hello']
+        is_greeting = any(term == user_message.lower().strip() for term in greeting_terms)
+        
+        # Check for expressions of gratitude
+        gratitude_terms = ['thanks', 'thank you']
+        is_gratitude = any(term in user_message.lower() for term in gratitude_terms)
+
+        # Handle greetings and gratitude
+        if is_greeting:
+            greeting_response = "Hello! I'm your AI health assistant. I can help you understand medical documents, analyze lab results, and suggest questions for your doctor. Feel free to ask any health-related questions or upload medical documents for analysis."
+            
+            # Save to chat history
+            chat_doc = {
+                'timestamp': firestore.SERVER_TIMESTAMP,
+                'userMessage': user_message,
+                'assistantResponse': greeting_response,
+                'userId': user_id,
+                'hasDocuments': False
+            }
+            db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
+            
+            return jsonify({
+                'status': 'success',
+                'data': {
+                    'response': greeting_response
+                }
+            }), 200
+            
+        elif is_gratitude:
+            gratitude_response = "You're welcome! If you have any more questions or need further assistance, feel free to ask."
+            
+            # Save to chat history
+            chat_doc = {
+                'timestamp': firestore.SERVER_TIMESTAMP,
+                'userMessage': user_message,
+                'assistantResponse': gratitude_response,
+                'userId': user_id,
+                'hasDocuments': False
+            }
+            db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
+            
+            return jsonify({
+                'status': 'success',
+                'data': {
+                    'response': gratitude_response
+                }
+            }), 200
+
+        # Check if user is requesting a graph/chart visualization
+        graph_keywords = ['graph', 'chart', 'visualization', 'visual', 'plot']
+        is_graph_request = any(keyword in user_message.lower() for keyword in graph_keywords)
+
+        if is_graph_request:
+            try:
+                # Optimized: Get lab data directly from database instead of internal HTTP call
+                logger.info("Processing chart request - getting lab data directly")
+                
+                # Get latest lab results directly from Firestore (faster than API call)
+                lab_results_ref = db.collection('users').document(user_id).collection('labResults')\
+                    .order_by('uploadDate', direction=firestore.Query.DESCENDING).limit(2)
+                
+                lab_docs = lab_results_ref.get()
+                
+                if lab_docs and len(list(lab_docs)) > 0:
+                    latest_doc = list(lab_docs)[0]
+                    lab_data = latest_doc.to_dict()
+                    test_results = lab_data.get('testResults', [])
+                    
+                    if test_results:
+                        # Process test data for chart with limits to prevent timeout
+                        chart_data = {
+                            'labels': [],
+                            'values': [],
+                            'references': [],
+                            'inRange': [],
+                            'originalValues': []
+                        }
+
+                        # Limit to first 7 tests to prevent server overload
+                        for i, test in enumerate(test_results[:7]):
+                            try:
+                                value_str = str(test.get('value', '0')).split()[0]
+                                if value_str.replace('.', '').replace('-', '').isdigit():
+                                    value = float(value_str)
+                                    range_str = test.get('range', 'Not specified')
+                                    
+                                    # Simplified range processing - use existing status
+                                    in_range = test.get('status', '').lower() == 'normal'
+                                    
+                                    # Add to chart data
+                                    chart_data['labels'].append(test.get('name', f'Test {i+1}'))
+                                    chart_data['values'].append(value)
+                                    chart_data['references'].append(range_str)
+                                    chart_data['inRange'].append(in_range)
+                                    chart_data['originalValues'].append(value)
+                            except (ValueError, AttributeError) as e:
+                                logger.warning(f"Error processing test data: {str(e)}")
+                                continue
+
+                        if chart_data['labels']:
+                            # Save to chat history
+                            chat_doc = {
+                            'timestamp': firestore.SERVER_TIMESTAMP,
+                            'userMessage': user_message,
+                            'assistantResponse': "Here's a visualization of your lab results.",
+                            'userId': user_id,
+                            'hasDocuments': True,
+                            'chartData': chart_data
+                        }
+                        db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
+                        
+                        logger.info(f"Chart generated successfully with {len(chart_data['labels'])} data points")
+                        # Return in the format frontend expects
+                        return jsonify({
+                            'status': 'success',
+                            'data': {
+                                'response': "Here's a visualization of your lab results.",
+                                'chartData': chart_data
+                            }
+                        }), 200
+                
+                # No lab data found - provide helpful message
+                        message = "Please upload your medical documents or lab results to create the visualization."
+                        chat_doc = {
+                            'timestamp': firestore.SERVER_TIMESTAMP,
+                            'userMessage': user_message,
+                            'assistantResponse': message,
+                            'userId': user_id,
+                            'hasDocuments': False
+                        }
+                        db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
+                        
+                        return jsonify({
+                            'status': 'success',
+                            'data': {
+                                'response': message,
+                                'showUploadPrompt': True
+                            }
+                    }), 200
+
+            except Exception as e:
+                logger.error(f"Error handling chart request: {str(e)}")
+                message = "Unable to generate chart at this time. Please try again later."
+                chat_doc = {
+                    'timestamp': firestore.SERVER_TIMESTAMP,
+                    'userMessage': user_message,
+                    'assistantResponse': message,
+                    'userId': user_id,
+                    'hasDocuments': False
+                }
+                db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
+                
+                return jsonify({
+                    'status': 'error',
+                    'data': {
+                        'response': message
+                    }
+                }), 500
+
+        # Check prompt safety
+        is_safe, warning_message, sanitized_message = check_prompt_safety(user_message)
+        if not is_safe:
+            def generate_warning():
+                warning_response = {
+                    'content': (
+                        "I apologize, but I cannot process that request. As a medical AI assistant, "
+                        "I must adhere to strict ethical guidelines and safety protocols.\n\n"
+                        f"{warning_message}\n\n"
+                        "If you have a legitimate medical question, please feel free to rephrase it "
+                        "and I'll be happy to help within my ethical guidelines."
+                    )
+                }
+                yield f"data: {json.dumps(warning_response)}\n\n"
+                
+                # Save the warning interaction to chat history
+                chat_doc = {
+                    'timestamp': firestore.SERVER_TIMESTAMP,
+                    'userMessage': user_message,
+                    'assistantResponse': warning_response['content'],
+                    'userId': user_id,
+                    'hasDocuments': bool(medical_context) if 'medical_context' in locals() else False,
+                    'isWarning': True
+                }
+                
+                db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
+                yield f"data: {json.dumps({'done': True})}\n\n"
+            
+            return Response(generate_warning(), mimetype='text/event-stream')
+
+        # Continue with the rest of the function using sanitized_message
+        user_message = sanitized_message
+
         # Get all documents for the user
         docs = db.collection('users').document(user_id).collection('documents')\
             .order_by('uploadDate', direction=firestore.Query.DESCENDING)\
             .stream()
         
-        # Get document content
+        # Get document content with size limits to prevent timeouts
         medical_context = []
+        total_content_length = 0
+        max_total_content = 50000  # Limit total content to prevent memory issues
+        
         for doc in docs:
             doc_data = doc.to_dict()
             if doc_data.get('extractedText'):
+                content = doc_data['extractedText']
+                # Limit individual document size
+                if len(content) > 10000:
+                    content = content[:10000] + "... [content truncated for performance]"
+                
+                if total_content_length + len(content) > max_total_content:
+                    logger.warning("Document content truncated to prevent server timeout")
+                    break
+                    
                 medical_context.append({
                     'filename': doc_data.get('filename', 'Unnamed'),
-                    'content': doc_data['extractedText'],
+                    'content': content,
                     'uploadDate': doc_data.get('uploadDate')
                 })
+                total_content_length += len(content)
 
         # Log document retrieval for debugging
         # logger.info(f"Found {len(medical_context)} documents with content"
@@ -74,16 +283,29 @@ def chat_with_assistant(user_id):
             for doc in medical_context
         ]) if medical_context else ""
         
+        if medical_context:
+            doc_names = ', '.join(doc['filename'] for doc in medical_context)
+            doc_section = f"Currently analyzing the following documents:\n{doc_names}\n\nDocument Contents:\n{doc_content}\n"
+        else:
+            doc_section = "No medical documents are currently uploaded. I can still assist with general health questions and will analyze any documents you upload in the future."
+
         system_message = f"""You are an AI health assistant that can analyze medical records, provide general health information, and create visual representations of health data.
 
-{f"Currently analyzing the following documents:\n{', '.join(doc['filename'] for doc in medical_context)}\n\nDocument Contents:\n{doc_content}\n" if medical_context else "No medical documents are currently uploaded. I can still assist with general health questions and will analyze any documents you upload in the future."}
+IMPORTANT: Always respond in the same language that the user uses to ask their question. Translate ALL medical test names to the user's language. For example:
+- If user asks in French: "Sodium" → "Sodium", "Potassium" → "Potassium", "Chloride" → "Chlorure", "Glucose" → "Glucose", "Creatinine" → "Créatinine", "BUN" → "Urée"
+- If user asks in Spanish: "Sodium" → "Sodio", "Potassium" → "Potasio", "Chloride" → "Cloruro", "Glucose" → "Glucosa", "Creatinine" → "Creatinina"
+- If user asks in German: "Sodium" → "Natrium", "Potassium" → "Kalium", "Chloride" → "Chlorid", "Glucose" → "Glukose", "Creatinine" → "Kreatinin"
+CRITICAL: Always translate test names in your response, even if the original data shows English names.
+
+{doc_section}
 
 RESPONSE FORMATS (Choose ONE based on the user's question):
 
 1. If the user asks about lab results or test values, use this format:
-⚫ [Test Name]: [Value] [Units] ([Reference Range]) - [Status]
+⚫ [Translated Test Name]: [Value] [Units] ([Reference Range]) - [Status]
 [Add blank line]
   [Brief explanation of what this means]
+NOTE: Always translate the test name to the user's language. For example: "Sodium" → "Sodium" (French), "Sodio" (Spanish), "Natrium" (German)
 
 2. If the user asks for health suggestions or recommendations, use this format:
 ⚫ [High Priority Action]
@@ -115,6 +337,7 @@ Please upload your medical documents or lab results to create the visualization.
 🟢 [Third General Health Question]
 
 RULES:
+- CRITICAL: When displaying test results, ALWAYS translate test names to the user's language
 - For any graph/chart/visualization request without documents, use exactly format #3
 - Never add additional explanations about visualization capabilities
 - Never say you cannot create graphs
@@ -138,7 +361,8 @@ RULES:
 - If a question is not medical or health-related, politely explain that you can only assist with medical topics
 - Never provide legal, financial, or non-medical advice
 - Always maintain medical context and professional tone
-- Use any available medical documents to provide personalized responses when possible."""
+- Use any available medical documents to provide personalized responses when possible
+- REMEMBER: Always translate medical terminology and test names to match the user's language."""
 
         def format_response(content):
             """Format the response to ensure it matches the required format"""
@@ -226,7 +450,7 @@ RULES:
                 # logger.info(f"Conversation context length: {len(conversation_context)}")
                 # logger.info(f"User message: {user_message}")
 
-                # Create the chat completion
+                # Create the chat completion with timeout and optimized settings
                 response = client.chat.completions.create(
                     model="gpt-4o-mini",
                     messages=[
@@ -235,17 +459,22 @@ RULES:
                         {"role": "user", "content": user_message}
                     ],
                     temperature=0.7,
-                    stream=True
+                    stream=True,
+                    max_tokens=1000,  # Limit response length to prevent timeouts
+                    timeout=25  # 25 second timeout for OpenAI calls
                 )
 
                 full_response = ""
+                chart_data = None  # Initialize chart_data variable
+
+                # Skip heavy chart processing in streaming mode - handled by dedicated endpoint above
+                chart_data = None
+
                 for chunk in response:
                     if chunk.choices[0].delta.content:
                         content = chunk.choices[0].delta.content
                         full_response += content
-                        # yield f"data: {json.dumps({'content': content})}\n\n"
-                        yield f"data: {json.dumps({'content': content.replace(chr(10), '<br>')})}\n\n"
-
+                        yield f"data: {json.dumps({'content': content})}\n\n"
 
                 # Save chat to database
                 chat_doc = {
@@ -254,15 +483,17 @@ RULES:
                     'assistantResponse': full_response,
                     'userId': user_id,
                     'hasDocuments': bool(medical_context),
-                    'documentContext': [
-                        {
-                            'filename': doc['filename'],
-                            'uploadDate': doc['uploadDate']
-                        }
-                        for doc in medical_context
-                    ]
+                    'fileContext': {
+                        'documentIds': [doc['filename'] for doc in medical_context] if medical_context else []
+                    }
                 }
-                
+
+                # Add chart data if available and valid
+                if chart_data and chart_data['labels']:
+                    chat_doc['chartData'] = chart_data
+                    # Send chart data in the response
+                    yield f"data: {json.dumps({'chartData': chart_data})}\n\n"
+
                 db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
                 yield f"data: {json.dumps({'done': True})}\n\n"
 
@@ -321,21 +552,15 @@ def get_chat_history(user_id):
             if timestamp:
                 timestamp = timestamp.strftime('%Y-%m-%d %H:%M:%S') if hasattr(timestamp, 'strftime') else None
             
-            # Enhance file context with document details
-            file_context = chat_data.get('fileContext', {})
-            if file_context and file_context.get('documentIds'):
-                file_context['documentInfo'] = [
-                    available_documents.get(doc_id, {'id': doc_id, 'filename': 'Unknown'})
-                    for doc_id in file_context['documentIds']
-                ]
-
+            # Include chart data in history entry
             history_entry = {
                 'id': doc.id,
                 'userMessage': chat_data.get('userMessage', ''),
                 'assistantResponse': chat_data.get('assistantResponse', ''),
                 'timestamp': timestamp,
                 'hasDocuments': chat_data.get('hasDocuments', False),
-                'fileContext': file_context
+                'fileContext': chat_data.get('fileContext', {}),
+                'chartData': chat_data.get('chartData', None)  # Include chart data
             }
             chat_history.append(history_entry)
 
@@ -391,6 +616,40 @@ def clear_chat_history(user_id):
 
     except Exception as e:
         logger.error(f"Error clearing chat history: {str(e)}")
+        return jsonify({
+            'status': 'error',
+            'error': str(e)
+        }), 500
+
+@chat_blueprint.route('/chat/chart-data/<user_id>/<message_id>', methods=['GET'])
+def get_chart_data(user_id, message_id):
+    try:
+        # Get the specific chat message
+        chat_doc = db.collection('users').document(user_id)\
+            .collection('chatHistory').document(message_id).get()
+        
+        if not chat_doc.exists:
+            return jsonify({
+                'status': 'error',
+                'error': 'Message not found'
+            }), 404
+
+        chat_data = chat_doc.to_dict()
+        chart_data = chat_data.get('chartData')
+
+        if not chart_data:
+            return jsonify({
+                'status': 'error',
+                'error': 'No chart data available for this message'
+            }), 404
+
+        return jsonify({
+            'status': 'success',
+            'data': chart_data
+        }), 200
+
+    except Exception as e:
+        logger.error(f"Error fetching chart data: {str(e)}")
         return jsonify({
             'status': 'error',
             'error': str(e)

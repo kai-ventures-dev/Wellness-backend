@@ -5,13 +5,14 @@ guest_routes.py - Handles guest user access and credit management using client-s
 import logging
 from functools import wraps
 import asyncio
+from datetime import datetime, timezone
 from flask import Blueprint, request, jsonify, g
 from firebase_admin import firestore
 
 # Import services and models
 from .services.guest_services import (
     verify_fingerprint, initialize_guest_session,
-    process_message, process_file_upload, process_chat_message, 
+    process_message, process_file_upload, 
     format_chat_history, format_documents,
     process_file_with_message  # New function for handling file+message
 )
@@ -19,6 +20,7 @@ from .models.guest_models import (
     GuestModel, ensure_collection_exists, DEFAULT_CREDITS, 
     FILE_UPLOAD_CREDITS
 )
+from app.utils.lab_analyzer.lab_analyzer_m import lab_analyzer
 
 logger = logging.getLogger(__name__)
 db = firestore.client()
@@ -57,6 +59,7 @@ def require_credits(f):
         credits_remaining = guest_data.get('creditsRemaining', 0)
         
         if credits_remaining <= 0:
+
             return jsonify({
                 'status': 'error',
                 'message': 'You have used all your free credits. Please sign up to continue.',
@@ -231,8 +234,139 @@ def guest_chat():
         guest_data = g.guest_data
         fingerprint = g.fingerprint
         
-        # Process the chat message
-        result, status_code = process_chat_message(user_message, guest_ref, guest_data, fingerprint)
+        # Check if user is requesting a graph/chart visualization
+        graph_keywords = ['graph', 'chart', 'visualization', 'visual', 'plot']
+        is_graph_request = any(keyword in user_message.lower() for keyword in graph_keywords)
+        
+        if is_graph_request:
+            try:
+                logger.info(f"Processing graph request for guest {fingerprint}")
+                # Get the latest document from guest's documents collection
+                docs_collection = db.collection('guestUsers').document(fingerprint).collection('documents')
+                docs = docs_collection.order_by('uploadDate', direction=firestore.Query.DESCENDING).limit(1).get()
+                
+                logger.info(f"Found {len(list(docs))} documents for guest")
+                
+                if docs and len(list(docs)) > 0:
+                    latest_doc = list(docs)[0]
+                    doc_data = latest_doc.to_dict()
+                    extracted_text = doc_data.get('extractedText', '')
+                    
+                    if extracted_text:
+                        logger.info(f"Found extracted text, length: {len(extracted_text)}")
+                        # Analyze the extracted text to get structured lab data
+                        analysis_result = lab_analyzer.analyze_text(extracted_text)
+                        
+                        logger.info(f"Analysis result status: {analysis_result.get('status')}")
+                        logger.info(f"Analysis result keys: {list(analysis_result.keys()) if isinstance(analysis_result, dict) else 'Not a dict'}")
+                        
+                        if analysis_result.get("status") == "success":
+                            test_data = analysis_result.get("analysis", {}).get('test_results', [])
+                            
+                            logger.info(f"Found {len(test_data)} test results")
+                            logger.info(f"Test data sample: {test_data[:2] if test_data else 'No test data'}")
+                            
+                            if test_data:
+                                # Process test data for chart
+                                chart_data = {
+                                    'labels': [],
+                                    'values': [],
+                                    'references': [],
+                                    'inRange': [],
+                                    'originalValues': []
+                                }
+
+                                logger.info(f"Processing {len(test_data)} test results for chart")
+                                
+                                for test in test_data:
+                                    try:
+                                        value_str = str(test.get('value', '0')).split()[0]
+                                        if value_str.replace('.', '').replace('-', '').isdigit():
+                                            value = float(value_str)
+                                            range_str = test.get('range', '')
+                                            
+                                            # Process range string and determine if value is in range
+                                            import re
+                                            in_range = False  # Default to False
+                                            
+                                            range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
+                                            if range_match:
+                                                min_val = float(range_match.group(1))
+                                                max_val = float(range_match.group(2))
+                                                in_range = min_val <= value <= max_val
+                                            else:
+                                                # Handle other range formats (e.g., "< 200", "> 40")
+                                                less_than_match = re.search(r'<\s*(\d+\.?\d*)', range_str)
+                                                greater_than_match = re.search(r'>\s*(\d+\.?\d*)', range_str)
+                                                
+                                                if less_than_match:
+                                                    max_val = float(less_than_match.group(1))
+                                                    in_range = value < max_val
+                                                elif greater_than_match:
+                                                    min_val = float(greater_than_match.group(1))
+                                                    in_range = value > min_val
+                                            
+                                            # Add to chart data
+                                            chart_data['labels'].append(test.get('name', ''))
+                                            chart_data['values'].append(value)
+                                            chart_data['references'].append(range_str)
+                                            chart_data['inRange'].append(in_range)
+                                            chart_data['originalValues'].append(value)
+                                            
+                                            logger.info(f"Added test: {test.get('name', '')} = {value} (range: {range_str}, inRange: {in_range})")
+                                    except (ValueError, AttributeError) as e:
+                                        logger.warning(f"Error processing test data: {str(e)}")
+                                        continue
+
+                                logger.info(f"Final chart data: {len(chart_data['labels'])} items")
+                                logger.info(f"Chart labels: {chart_data['labels']}")
+                                logger.info(f"Chart values: {chart_data['values']}")
+                                
+                                # Create conversation entry
+                                conversation_entry = {
+                                    'userMessage': user_message,
+                                    'botResponse': "Here's a visualization of your lab results.",
+                                    'timestamp': datetime.now(timezone.utc).isoformat(),
+                                    'chartData': chart_data
+                                }
+                                
+                                # Update the guest document
+                                GuestModel.update_guest_for_message(guest_ref, guest_data.get('creditsRemaining', 0) - 1, conversation_entry)
+                                
+                                logger.info("Returning chart data to frontend")
+                                
+                                # Return in the format frontend expects
+                                return jsonify({
+                                    'status': 'success',
+                                    'response': "Here's a visualization of your lab results.",
+                                    'chartData': chart_data,
+                                    'creditsRemaining': guest_data.get('creditsRemaining', 0) - 1
+                                }), 200
+                
+                # If we get here, no test data was found
+                logger.info("No test data found in analysis result")
+                message = "Please upload your medical documents or lab results to create the visualization."
+                conversation_entry = {
+                    'userMessage': user_message,
+                    'botResponse': message,
+                    'timestamp': datetime.now(timezone.utc).isoformat()
+                }
+                
+                # Update the guest document
+                GuestModel.update_guest_for_message(guest_ref, guest_data.get('creditsRemaining', 0) - 1, conversation_entry)
+                
+                return jsonify({
+                    'status': 'success',
+                    'response': message,
+                    'creditsRemaining': guest_data.get('creditsRemaining', 0) - 1
+                }), 200
+            except Exception as e:
+                logger.error(f"Error processing graph request: {str(e)}")
+                # Fall back to regular chat processing
+                pass
+        
+        # Process the chat message normally
+        result, status_code = process_message(user_message, guest_ref, guest_data, fingerprint)
         return jsonify(result), status_code
         
     except Exception as e:
@@ -482,4 +616,173 @@ def reset_credits_admin():
         return jsonify({
             'status': 'error',
             'message': f'Failed to reset credits: {str(e)}'
+        }), 500
+
+
+@guest_routes.route('/get-latest-lab-data', methods=['GET'])
+def get_guest_latest_lab_data():
+    """Get the latest lab data for a guest user for graph generation"""
+    try:
+        # Get fingerprint from header (for internal requests) or from decorator
+        fingerprint = request.headers.get('X-Fingerprint')
+        
+        if not fingerprint:
+            # Fall back to decorator method
+            fingerprint, fingerprint_data = verify_fingerprint()
+            if not fingerprint:
+                return jsonify({
+                    'status': 'error',
+                    'message': 'Valid fingerprint required'
+                }), 400
+        
+        # Get guest data
+        guest_ref = db.collection('guestUsers').document(fingerprint)
+        guest_doc = guest_ref.get()
+        
+        if not guest_doc.exists:
+            return jsonify({
+                'status': 'error',
+                'message': 'Guest session not found'
+            }), 404
+        
+        guest_data = guest_doc.to_dict()
+        
+        # Get the latest document from guest's documents collection
+        docs_collection = db.collection('guestUsers').document(fingerprint).collection('documents')
+        docs = docs_collection.order_by('uploadDate', direction=firestore.Query.DESCENDING).limit(1).get()
+        
+        if not docs or len(list(docs)) == 0:
+            return jsonify({
+                "analysis": {
+                    "analysis": {
+                        "test_results": [],
+                        "abnormal_values": [],
+                        "vital_signs": [],
+                        "summary": [],
+                        "loinc_reference": [],
+                        "medical_images": []
+                    },
+                    "status": "success",
+                    "type": "no_data"
+                },
+                "bot_response": "No lab results found. Please upload your medical documents for analysis.",
+                "file_details": [],
+                "files": [],
+                "medical_files": [],
+                "message": "No lab results found",
+                "skipped_files": [],
+                "total_files": 0,
+                "guest_id": fingerprint
+            }), 200
+
+        latest_doc = list(docs)[0]
+        doc_data = latest_doc.to_dict()
+        
+        # Get the extracted text and analyze it again to get structured data
+        extracted_text = doc_data.get('extractedText', '')
+        
+        if not extracted_text:
+            return jsonify({
+                "analysis": {
+                    "analysis": {
+                        "test_results": [],
+                        "abnormal_values": [],
+                        "vital_signs": [],
+                        "summary": [],
+                        "loinc_reference": [],
+                        "medical_images": []
+                    },
+                    "status": "success",
+                    "type": "no_data"
+                },
+                "bot_response": "No lab results found. Please upload your medical documents for analysis.",
+                "file_details": [],
+                "files": [],
+                "medical_files": [],
+                "message": "No lab results found",
+                "skipped_files": [],
+                "total_files": 0,
+                "guest_id": fingerprint
+            }), 200
+        
+        # Analyze the extracted text to get structured lab data
+        analysis_result = lab_analyzer.analyze_text(extracted_text)
+        
+        if analysis_result.get("status") != "success":
+            return jsonify({
+                "analysis": {
+                    "analysis": {
+                        "test_results": [],
+                        "abnormal_values": [],
+                        "vital_signs": [],
+                        "summary": [],
+                        "loinc_reference": [],
+                        "medical_images": []
+                    },
+                    "status": "success",
+                    "type": "no_data"
+                },
+                "bot_response": "No lab results found. Please upload your medical documents for analysis.",
+                "file_details": [],
+                "files": [],
+                "medical_files": [],
+                "message": "No lab results found",
+                "skipped_files": [],
+                "total_files": 0,
+                "guest_id": fingerprint
+            }), 200
+        
+        # Format the response in the same structure as authenticated user endpoint
+        analysis_data = analysis_result.get("analysis", {})
+        test_results = analysis_data.get('test_results', [])
+        
+        response_data = {
+            "analysis": {
+                "analysis": {
+                    "test_results": test_results,
+                    "abnormal_values": analysis_data.get('abnormal_values', []),
+                    "vital_signs": analysis_data.get('vital_signs', []),
+                    "summary": analysis_data.get('summary', []),
+                    "loinc_reference": analysis_data.get('loinc_reference', []),
+                    "medical_images": []
+                },
+                "document_id": latest_doc.id,
+                "status": "success",
+                "type": "full_analysis"
+            },
+            "bot_response": "Here are your latest lab results.",
+            "file_details": [],
+            "files": [],
+            "medical_files": [doc_data.get('filename', '')],
+            "message": "Files processed successfully with medical data analysis",
+            "skipped_files": [],
+            "total_files": 1,
+            "guest_id": fingerprint
+        }
+
+        return jsonify(response_data), 200
+
+    except Exception as e:
+        logger.error(f"Error fetching guest latest lab data: {str(e)}")
+        return jsonify({
+            "analysis": {
+                "analysis": {
+                    "test_results": [],
+                    "abnormal_values": [],
+                    "vital_signs": [],
+                    "summary": [],
+                    "loinc_reference": [],
+                    "medical_images": []
+                },
+                "status": "error",
+                "type": "error"
+            },
+            "bot_response": "Error retrieving lab data. Please try again.",
+            "file_details": [],
+            "files": [],
+            "medical_files": [],
+            "message": f"Error: {str(e)}",
+            "skipped_files": [],
+            "total_files": 0,
+            "guest_id": fingerprint
         }), 500

@@ -193,7 +193,6 @@ def display_questions():
                 st.rerun()
 
         with st.spinner("Generating personalized healthcare questions..."):
-            # Use cached function to fetch questions
             response_data = fetch_questions(
                 st.session_state.user_id,
                 st.session_state.id_token
@@ -219,44 +218,55 @@ def display_questions():
                         - Keep track of important health metrics
                         """)
                     else:
-                        # Only show the legend if we have questions
-                        st.markdown("""
-                        Below are personalized questions based on your medical records. They are prioritized as:
-                        - 🔴 High Priority: Important questions that should be addressed first
-                        - 🟡 Medium Priority: Questions that are significant but less urgent
-                        - 🟢 Low Priority: Questions for general information or future planning
-                        """)
-
                         # Sort questions by priority
                         sorted_questions = sorted(questions, key=lambda x: get_priority_order(x.get("priority")))
 
-                        # Display questions
+                        # Group questions by priority
+                        high_priority = []
+                        medium_priority = []
+                        low_priority = []
+
                         for question in sorted_questions:
                             priority = question.get("priority", "")
                             if priority == "High":
-                                priority_color = "🔴 High Priority"
+                                high_priority.append(question)
                             elif priority == "Medium":
-                                priority_color = "🟡 Medium Priority"
+                                medium_priority.append(question)
                             else:
-                                priority_color = "🟢 Low Priority"
+                                low_priority.append(question)
 
-                            with st.expander(f"{priority_color}: {question.get('question', '')}"):
+                        # Display questions in the chat_routes.py format
+                        st.markdown("### Your Healthcare Questions\n")
+
+                        # Display High Priority Questions
+                        for q in high_priority:
+                            st.markdown(f"🔴 {q.get('question', '')}\n")
+                            with st.expander("See Details"):
                                 st.markdown(f"""
-                                **Category:** {question.get('category', '')}
+                                **Category:** {q.get('category', '')}
                                 
-                                **Context:** {question.get('context', '')}
+                                **Context:** {q.get('context', '')}
                                 """)
-            else:
-                st.error("""
-                ### Something Went Wrong
-                
-                We encountered an unexpected error. Please try:
-                1. Refreshing the page
-                2. Logging out and back in
-                3. If the problem persists, contact support
-                
-                Error details have been logged for our team to investigate.
-                """)
+
+                        # Display Medium Priority Questions
+                        for q in medium_priority:
+                            st.markdown(f"🟡 {q.get('question', '')}\n")
+                            with st.expander("See Details"):
+                                st.markdown(f"""
+                                **Category:** {q.get('category', '')}
+                                
+                                **Context:** {q.get('context', '')}
+                                """)
+
+                        # Display Low Priority Questions
+                        for q in low_priority:
+                            st.markdown(f"🟢 {q.get('question', '')}\n")
+                            with st.expander("See Details"):
+                                st.markdown(f"""
+                                **Category:** {q.get('category', '')}
+                                
+                                **Context:** {q.get('context', '')}
+                                """)
 
     except Exception as e:
         logger.error(f"Error displaying questions: {str(e)}")
