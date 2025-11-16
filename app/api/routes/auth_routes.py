@@ -1,14 +1,18 @@
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, make_response
 import pyrebase
-from firebase_admin import firestore
-from datetime import datetime
+from firebase_admin import firestore, storage
+from datetime import datetime, timedelta
 import logging
 import os
 from firebase_admin import auth
 from app.config import FIREBASE_CONFIG
+import uuid
+from functools import wraps
+import traceback
 
-# Import guest models for data migration
 from app.api.routes.models.guest_models import GuestModel, ensure_collection_exists
+
+from .services.migration_service import migrate_guest_to_user, has_pending_migration
 
 auth_blueprint = Blueprint('auth', __name__)
 logger = logging.getLogger(__name__)
@@ -17,6 +21,8 @@ db = firestore.client()
 
 firebase = pyrebase.initialize_app(FIREBASE_CONFIG)
 auth_instance = firebase.auth()
+
+bucket = storage.bucket()  
 
 @auth_blueprint.route('/signup/initiate', methods=['POST'])
 def signup():
@@ -408,6 +414,7 @@ def login():
 
             logger.info(f"Firebase authentication successful for user: {user['localId']}")
             
+            # Get user data from Firestore including photoURL
             user_doc = db.collection('users').document(user['localId']).get()
             
             if not user_doc.exists:
@@ -422,9 +429,6 @@ def login():
             # Check for pending guest data migration
             migration_message = None
             migration_stats = None
-            
-            # Import the migration service
-            from app.services.migration_service import migrate_guest_to_user, has_pending_migration
             
             # Check if user has pending migration
             has_migration, fingerprint = has_pending_migration(user['localId'])
@@ -467,7 +471,8 @@ def login():
                     'email': user['email'],
                     'firstName': user_data.get('firstName'),
                     'lastName': user_data.get('lastName'),
-                    'idToken': user['idToken']
+                    'idToken': user['idToken'],
+                    'photoURL': user_data.get('photoURL')  # Include photoURL in response
                 }
             }
             
@@ -508,13 +513,178 @@ def login():
             'details': str(e)
         }), 500
 
-
-@auth_blueprint.route('/reset-password', methods=['POST'])
-def reset_password():
+@auth_blueprint.route('/social-login', methods=['POST'])
+def social_login():
+    """
+    Handle social login (Google, Facebook, etc.) from frontend
+    Expects user data and access token from Firebase Auth
+    Creates new account even if email already exists with different provider
+    """
     try:
         data = request.get_json()
         
-        if not data.get('email'):
+        if not data.get('user') or not data.get('accessToken'):
+            return jsonify({
+                'status': 'error',
+                'message': 'Missing required data',
+                'details': 'User data and access token are required'
+            }), 400
+        
+        user_data = data['user']
+        access_token = data['accessToken']
+        
+        # Validate required user fields
+        required_fields = ['uid', 'email', 'provider']
+        if not all(field in user_data for field in required_fields):
+            return jsonify({
+                'status': 'error',
+                'message': 'Invalid user data',
+                'details': 'User data must contain uid, email, and provider'
+            }), 400
+        
+        # Verify the Firebase token
+        try:
+            decoded_token = auth.verify_id_token(access_token)
+            if decoded_token['uid'] != user_data['uid']:
+                return jsonify({
+                    'status': 'error',
+                    'message': 'Token mismatch',
+                    'details': 'Access token does not match user ID'
+                }), 401
+        except Exception as e:
+            logger.error(f"Token verification failed: {str(e)}")
+            return jsonify({
+                'status': 'error',
+                'message': 'Invalid access token',
+                'details': 'The provided access token is invalid or expired'
+            }), 401
+        
+        # Check if user exists in Firestore with this UID
+        user_doc = db.collection('users').document(user_data['uid']).get()
+        
+        if user_doc.exists:
+            # User exists with this UID - update last login and return user data
+            existing_user_data = user_doc.to_dict()
+            
+            # Update user data
+            update_data = {
+                'lastLogin': firestore.SERVER_TIMESTAMP,
+                'emailVerified': True,  # Force email verified for social login
+                'provider': user_data['provider']
+            }
+            
+            # Update profile information if provided
+            if user_data.get('firstName'):
+                update_data['firstName'] = user_data['firstName']
+            if user_data.get('lastName'):
+                update_data['lastName'] = user_data['lastName']
+            if user_data.get('displayName'):
+                update_data['displayName'] = user_data['displayName']
+            if user_data.get('photoURL'):
+                update_data['photoURL'] = user_data['photoURL']
+                
+            db.collection('users').document(user_data['uid']).update(update_data)
+            
+            response_data = {
+                'status': 'success',
+                'message': 'Social login successful',
+                'user': {
+                    'uid': user_data['uid'],
+                    'email': user_data['email'],
+                    'firstName': existing_user_data.get('firstName') or user_data.get('firstName'),
+                    'lastName': existing_user_data.get('lastName') or user_data.get('lastName'),
+                    'displayName': existing_user_data.get('displayName') or user_data.get('displayName'),
+                    'photoURL': existing_user_data.get('photoURL') or user_data.get('photoURL'),
+                    'provider': user_data['provider'],
+                    'idToken': access_token
+                }
+            }
+            
+            return jsonify(response_data), 200
+            
+        else:
+            # User doesn't exist with this UID - create new user
+            # Even if email exists with different provider, create new account
+            new_user_data = {
+                'email': user_data['email'],
+                'firstName': user_data.get('firstName', ''),
+                'lastName': user_data.get('lastName', ''),
+                'displayName': user_data.get('displayName', ''),
+                'photoURL': user_data.get('photoURL', ''),
+                'emailVerified': True,  # Social login emails are considered verified
+                'provider': user_data['provider'],
+                'createdAt': firestore.SERVER_TIMESTAMP,
+                'lastLogin': firestore.SERVER_TIMESTAMP,
+                'socialLogin': True  # Mark as social login account
+            }
+            
+            # Check if email already exists with different provider
+            email_query = db.collection('users').where('email', '==', user_data['email']).limit(1).get()
+            if email_query:
+                existing_user = email_query[0].to_dict()
+                logger.info(f"Email {user_data['email']} already exists with provider {existing_user.get('provider')}, creating new account with provider {user_data['provider']}")
+                new_user_data['emailExistsWithOtherProvider'] = True
+                new_user_data['otherProvider'] = existing_user.get('provider')
+            
+            db.collection('users').document(user_data['uid']).set(new_user_data)
+            
+            return jsonify({
+                'status': 'success',
+                'message': 'Social login successful - new account created',
+                'user': {
+                    'uid': user_data['uid'],
+                    'email': user_data['email'],
+                    'firstName': user_data.get('firstName', ''),
+                    'lastName': user_data.get('lastName', ''),
+                    'displayName': user_data.get('displayName', ''),
+                    'photoURL': user_data.get('photoURL', ''),
+                    'provider': user_data['provider'],
+                    'idToken': access_token
+                }
+            }), 201
+            
+    except Exception as e:
+        logger.error(f"Social login error: {str(e)}")
+        return jsonify({
+            'status': 'error',
+            'message': 'Social login failed',
+            'details': str(e)
+        }), 500
+
+
+@auth_blueprint.route('/reset-password', methods=['POST'])
+def reset_password():
+    """
+    Send password reset email. This endpoint can be used in two scenarios:
+    1. Unauthenticated user (forgot password)
+    2. Authenticated user (reset from profile)
+    """
+    try:
+        data = request.get_json()
+        
+        # Check for email in request body
+        email = data.get('email')
+        
+        # If no email in body, try to get from auth token
+        if not email:
+            # Get authorization header
+            authorization = request.headers.get('Authorization')
+            if authorization and authorization.startswith('Bearer '):
+                try:
+                    # Verify Firebase token
+                    token = authorization.split(' ')[1]
+                    decoded_token = auth.verify_id_token(token)
+                    user_id = decoded_token['uid']
+                    
+                    # Get user email from Firestore
+                    user_doc = db.collection('users').document(user_id).get()
+                    if user_doc.exists:
+                        email = user_doc.to_dict().get('email')
+                except Exception as e:
+                    logger.warning(f"Token verification failed: {str(e)}")
+                    # Continue with email from request body
+        
+        if not email:
             return jsonify({
                 'status': 'error',
                 'message': 'Email is required',
@@ -522,8 +692,17 @@ def reset_password():
             }), 400
             
         try:
+            # Send password reset email using Firebase
+            auth_instance.send_password_reset_email(email)
             
-            auth_instance.send_password_reset_email(data['email'])
+            # Log the action
+            logger.info(f"Password reset email sent to: {email}")
+            
+            # Update password reset request timestamp if user is authenticated
+            if 'user_id' in locals():
+                db.collection('users').document(user_id).update({
+                    'lastPasswordResetRequest': firestore.SERVER_TIMESTAMP
+                })
             
             return jsonify({
                 'status': 'success',
@@ -539,6 +718,12 @@ def reset_password():
                     'message': 'Account not found',
                     'details': 'No account exists with this email'
                 }), 404
+            elif "TOO_MANY_ATTEMPTS_TRY_LATER" in error_message:
+                return jsonify({
+                    'status': 'error',
+                    'message': 'Too many attempts',
+                    'details': 'Please try again later'
+                }), 429
             else:
                 raise e
                 
@@ -549,3 +734,309 @@ def reset_password():
             'message': 'Failed to send password reset email',
             'details': str(e)
         }), 500
+
+@auth_blueprint.route('/profile/update', methods=['POST', 'PUT'])
+def update_profile():
+    try:
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({
+                'status': 'error',
+                'message': 'No valid authorization header'
+            }), 401
+
+        # Verify Firebase token
+        token = authorization.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+            user_id = decoded_token['uid']
+        except Exception as e:
+            return jsonify({
+                'status': 'error',
+                'message': f'Invalid token: {str(e)}'
+            }), 401
+
+        # Get request data
+        data = request.get_json()
+        
+        # Fields that can be updated
+        allowed_fields = ['firstName', 'lastName']
+        update_data = {}
+        
+        # Only update allowed fields
+        for field in allowed_fields:
+            if field in data:
+                update_data[field] = data[field]
+
+        if not update_data:
+            return jsonify({
+                'status': 'error',
+                'message': 'No valid fields to update'
+            }), 400
+
+        # Update user profile in Firestore
+        db.collection('users').document(user_id).update({
+            **update_data,
+            'lastUpdated': firestore.SERVER_TIMESTAMP
+        })
+
+        return jsonify({
+            'status': 'success',
+            'message': 'Profile updated successfully',
+            'user': {
+                'uid': user_id,
+                **update_data
+            }
+        }), 200
+
+    except Exception as e:
+        logger.error(f"Profile update error: {str(e)}")
+        return jsonify({
+            'status': 'error',
+            'message': 'Failed to update profile',
+            'details': str(e)
+        }), 500
+
+@auth_blueprint.route('/password/update', methods=['POST'])
+def update_password():
+    try:
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({
+                'status': 'error',
+                'message': 'No valid authorization header'
+            }), 401
+
+        # Get request data
+        data = request.get_json()
+        if not data or not data.get('currentPassword') or not data.get('newPassword'):
+            return jsonify({
+                'status': 'error',
+                'message': 'Current password and new password are required'
+            }), 400
+
+        # Get user ID from token
+        token = authorization.split(' ')[1]
+        decoded_token = auth.verify_id_token(token)
+        user_id = decoded_token['uid']
+
+        # Get user email from Firestore
+        user_doc = db.collection('users').document(user_id).get()
+        if not user_doc.exists:
+            return jsonify({
+                'status': 'error',
+                'message': 'User not found'
+            }), 404
+
+        user_data = user_doc.to_dict()
+        user_email = user_data.get('email')
+
+        try:
+            # Sign in and get the ID token
+            user = auth_instance.sign_in_with_email_and_password(
+                user_email,
+                data['currentPassword']
+            )
+            
+            # Use the ID token to update password
+            auth_instance.send_password_reset_email(user_email)
+
+            # Update timestamp in Firestore
+            db.collection('users').document(user_id).update({
+                'passwordLastChanged': firestore.SERVER_TIMESTAMP
+            })
+
+            return jsonify({
+                'status': 'success',
+                'message': 'Password reset email sent. Please check your email to complete the password change.'
+            }), 200
+
+        except Exception as e:
+            error_message = str(e)
+            if "INVALID_PASSWORD" in error_message:
+                return jsonify({
+                    'status': 'error',
+                    'message': 'Current password is incorrect'
+                }), 401
+            else:
+                logger.error(f"Password update failed: {str(e)}")
+                return jsonify({
+                    'status': 'error',
+                    'message': 'Failed to update password',
+                    'details': str(e)
+                }), 500
+
+    except Exception as e:
+        logger.error(f"Password update error: {str(e)}")
+        return jsonify({
+            'status': 'error',
+            'message': 'Failed to update password',
+            'details': str(e)
+        }), 500
+
+def require_auth(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        auth_header = request.headers.get('Authorization')
+        
+        # Log headers for debugging
+        logger.debug(f"Received headers: {dict(request.headers)}")
+        
+        if not auth_header:
+            logger.error("No Authorization header present")
+            return jsonify({'status': 'error', 'message': 'No authorization header'}), 401
+        
+        if not auth_header.startswith('Bearer '):
+            logger.error("Invalid Authorization header format")
+            return jsonify({'status': 'error', 'message': 'Invalid authorization format'}), 401
+        
+        token = auth_header.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+            request.user = decoded_token
+            return f(*args, **kwargs)
+        except Exception as e:
+            logger.error(f"Token verification failed: {str(e)}")
+            return jsonify({'status': 'error', 'message': 'Invalid token'}), 401
+    return decorated
+
+@auth_blueprint.route('/profile/update-photo', methods=['POST', 'OPTIONS'])
+def update_profile_photo():
+    if request.method == 'OPTIONS':
+        return jsonify({'status': 'success'}), 200
+
+    try:
+        # Log request details
+        logger.info("Starting photo upload process")
+
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            logger.error("Missing or invalid authorization header")
+            return jsonify({
+                'status': 'error',
+                'message': 'No valid authorization header'
+            }), 401
+
+        # Verify token
+        try:
+            token = authorization.split(' ')[1]
+            decoded_token = auth.verify_id_token(token)
+            user_id = decoded_token['uid']
+        except Exception as e:
+            logger.error(f"Token verification failed: {str(e)}")
+            return jsonify({
+                'status': 'error',
+                'message': 'Invalid token',
+                'details': str(e)
+            }), 401
+
+        # Check for file
+        if 'photo' not in request.files:
+            logger.error("No photo file in request")
+            return jsonify({
+                'status': 'error',
+                'message': 'No file provided'
+            }), 400
+
+        photo = request.files['photo']
+        
+        # Validate file
+        if not photo.filename:
+            logger.error("Empty filename")
+            return jsonify({
+                'status': 'error',
+                'message': 'No filename provided'
+            }), 400
+
+        if not allowed_file(photo.filename):
+            logger.error(f"Invalid file type: {photo.filename}")
+            return jsonify({
+                'status': 'error',
+                'message': 'Invalid file type. Only images are allowed (jpg, jpeg, png)'
+            }), 400
+
+        try:
+            # Get bucket
+            bucket = storage.bucket()
+            
+            # Generate filename with user_id to ensure unique path
+            file_extension = photo.filename.rsplit('.', 1)[1].lower()
+            filename = f"profile_photos/{user_id}/{datetime.now().timestamp()}_{str(uuid.uuid4())[:8]}.{file_extension}"
+
+            # Create blob
+            blob = bucket.blob(filename)
+            
+            # Set content type
+            content_type = photo.content_type or 'image/jpeg'
+            blob.content_type = content_type
+
+            # Upload file
+            try:
+                photo_content = photo.read()
+                blob.upload_from_string(
+                    photo_content,
+                    content_type=content_type
+                )
+            except Exception as upload_err:
+                logger.error(f"Upload to Firebase failed: {str(upload_err)}")
+                return jsonify({
+                    'status': 'error',
+                    'message': 'Failed to upload to storage',
+                    'details': str(upload_err)
+                }), 500
+
+            try:
+                # Get the direct download URL
+                photo_url = f"https://storage.googleapis.com/{bucket.name}/{filename}"
+                
+                # Update Firestore
+                db.collection('users').document(user_id).update({
+                    'photoURL': photo_url,
+                    'lastUpdated': firestore.SERVER_TIMESTAMP
+                })
+
+                return jsonify({
+                    'status': 'success',
+                    'message': 'Profile photo updated successfully',
+                    'photoURL': photo_url
+                }), 200
+
+            except Exception as db_err:
+                logger.error(f"Failed to update database: {str(db_err)}")
+                # Try to delete the uploaded file if database update fails
+                try:
+                    blob.delete()
+                except:
+                    pass
+                return jsonify({
+                    'status': 'error',
+                    'message': 'Failed to update user profile',
+                    'details': str(db_err)
+                }), 500
+
+        except Exception as upload_error:
+            logger.error(f"File upload error: {str(upload_error)}")
+            logger.error(traceback.format_exc())
+            return jsonify({
+                'status': 'error',
+                'message': 'Failed to upload file',
+                'details': str(upload_error)
+            }), 500
+
+    except Exception as e:
+        logger.error(f"Profile photo update error: {str(e)}")
+        logger.error(traceback.format_exc())
+        return jsonify({
+            'status': 'error',
+            'message': 'Failed to update profile photo',
+            'details': str(e)
+        }), 500
+
+def allowed_file(filename):
+    """Check if the file type is allowed"""
+    ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg'}
+    return '.' in filename and \
+           filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS

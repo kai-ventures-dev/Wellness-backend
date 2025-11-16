@@ -10,8 +10,8 @@ from openai import OpenAI
 from datetime import datetime
 import requests
 
-# API Configuration
-API_URL = "http://localhost:8080"  # Flask backend URL
+# API Configuration - can be set via environment variable for different deployments
+API_URL = os.getenv('API_BASE_URL', 'http://localhost:8080')
 
 # Initialize OpenAI client
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
