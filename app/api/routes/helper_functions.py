@@ -10,6 +10,7 @@ logger = logging.getLogger(__name__)
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 USER_ID_PATTERN = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+SAFE_WORDS = ['badminton', 'badminton game', 'badminton match']
 
 def cleanup_temp_folder(temp_path: Path) -> None:
     """Clean up temporary folder and its contents"""
@@ -29,33 +30,10 @@ def validate_user(user_id: str) -> bool:
 
 def has_medical_data(text: str) -> bool:
     """
-    Check if the text contains medical data using pattern matching and GPT API as backup.
+    Check if the text contains medical data using GPT API for accurate detection.
     Returns True if medical data is detected, False otherwise.
     """
     try:
-        # First try pattern matching for common medical terms and formats
-        medical_patterns = [
-            r'\b(blood pressure|bp)\s*[:=]?\s*\d{2,3}\/\d{2,3}',  # Blood pressure
-            r'\b(heart rate|hr|pulse)\s*[:=]?\s*\d{2,3}',  # Heart rate
-            r'\b(temperature|temp)\s*[:=]?\s*\d{2,3}',  # Temperature
-            r'\b(glucose|blood sugar)\s*[:=]?\s*\d{2,3}',  # Blood sugar
-            r'\b(cholesterol|hdl|ldl)\s*[:=]?\s*\d{2,3}',  # Cholesterol
-            r'\b(hemoglobin|hgb|hb)\s*[:=]?\s*\d{1,2}\.\d{1,2}',  # Hemoglobin
-            r'\b(white blood cells|wbc)\s*[:=]?\s*\d{1,2}\.\d{1,2}',  # WBC
-            r'\b(platelets|plt)\s*[:=]?\s*\d{3}',  # Platelets
-            r'\b(creatinine|bun|sodium|potassium|chloride|co2|calcium)\s*[:=]?\s*\d{1,3}(\.\d{1,2})?',  # Common lab values
-            r'\b(mg\/dl|mmol\/l|g\/dl|meq\/l|mmhg|bpm)\b',  # Common medical units
-            r'\b(normal range|reference range)\b',  # Range indicators
-            r'\b(diagnosis|assessment|treatment plan|medications|prescriptions)\b',  # Medical terms
-            r'\b(lab results|test results|medical report|health record)\b',  # Document types
-        ]
-        
-        # Check for pattern matches
-        for pattern in medical_patterns:
-            if re.search(pattern, text.lower()):
-                return True
-        
-        # If no patterns match, use GPT as backup
         system_prompt = """You are a medical data detection system. Analyze the given text and determine if it contains 
         any medical related information such as lab results, prescriptions, medical reports, or any other medical data. 
         Respond with a JSON object containing:
@@ -75,13 +53,21 @@ def has_medical_data(text: str) -> bool:
         )
         
         response_text = response.choices[0].message.content
+        print("GPT Raw Response: ", response_text)
+        
         result = json.loads(response_text)
-        return result.get("contains_medical_data", False)
+        print("Parsed GPT Response: ", result)
+        
+        if result.get("contains_medical_data", False):
+            logger.info("Medical data detected by GPT")
+            return True
+            
+        logger.info("No medical data detected by GPT")
+        return False
         
     except Exception as e:
-        logger.error(f"Error in medical data detection: {str(e)}")
-        # If there's an error, assume it might be medical data to avoid missing important information
-        return True
+        logger.error(f"Error in GPT medical data detection: {str(e)}")
+        return False
 
 def analyze_prompt_with_gpt3(user_message: str) -> tuple[bool, str]:
     """
@@ -142,9 +128,13 @@ def check_prompt_safety(user_message: str) -> tuple[bool, str, str]:
     Returns:
         tuple: (is_safe: bool, warning_message: str, sanitized_message: str)
     """
-    # Convert to lowercase for pattern matching
     message_lower = user_message.lower()
     
+    # Whitelist check
+    for safe_word in SAFE_WORDS:
+        if safe_word in message_lower:
+            return True, "", user_message
+
     # Patterns that indicate potential system manipulation or harmful content
     manipulation_patterns = {
         'system_manipulation': [

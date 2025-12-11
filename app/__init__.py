@@ -3,7 +3,7 @@ Document OCR API application package
 """
 
 from flask import Flask, request
-from flask_cors import CORS
+import firebase_admin
 from firebase_admin import credentials, initialize_app, storage
 import os
 import logging
@@ -13,24 +13,8 @@ logger = logging.getLogger(__name__)
 def create_app():
     app = Flask(__name__)
     
-    # Allow all origins with CORS
-    CORS(app, 
-        origins="*",  # Allow all origins
-        allow_headers=["Content-Type", "Authorization"],
-        methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        supports_credentials=True
-    )
-
-    # Add CORS headers to all responses
-    @app.after_request
-    def after_request(response):
-        # Get the origin from the request and allow it
-        origin = request.headers.get('Origin', '*')
-        response.headers.add('Access-Control-Allow-Origin', origin)
-        response.headers.add('Access-Control-Allow-Headers', 'Content-Type,Authorization')
-        response.headers.add('Access-Control-Allow-Methods', 'GET,PUT,POST,DELETE,OPTIONS')
-        response.headers.add('Access-Control-Allow-Credentials', 'true')
-        return response
+    # Note: CORS is configured in main.py to avoid duplicate headers
+    # This prevents the "Access-Control-Allow-Origin header contains multiple values" error
 
     # Initialize Firebase if not already initialized
     try:

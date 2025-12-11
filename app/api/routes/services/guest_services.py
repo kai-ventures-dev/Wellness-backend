@@ -26,7 +26,6 @@ from app.utils.lab_analyzer.lab_analyzer_m import lab_analyzer
 from app.core.file_processor import generate_unique_filename
 from app.core.firebase import firebase_handler
 from ..helper_functions import has_medical_data, check_prompt_safety
-from app.config import FILE_SIZE_LIMIT
 
 logger = logging.getLogger(__name__)
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
@@ -250,10 +249,10 @@ async def process_file_upload(file, guest_ref, guest_data, fingerprint):
         
         # Check file size before processing (5MB limit)
         file_size = os.path.getsize(temp_path)
-        if file_size > FILE_SIZE_LIMIT:  # 5MB limit
+        if file_size > 1 * 1024 * 1024:  # 1MB limit
             return {
                 'status': 'error',
-                'message': 'File is too large. Please try uploading a smaller file for max size of 5MB.',
+                'message': 'File is too large. Please try uploading a smaller file or splitting your document into smaller parts.',
                 'error': 'File size exceeds the maximum allowed limit'
             }, 400
         
@@ -353,7 +352,7 @@ async def process_file_upload(file, guest_ref, guest_data, fingerprint):
         if "longer than 1048487 bytes" in error_message:
             return {
                 'status': 'error',
-                'message': 'File is too large. Please try uploading a smaller file for max size of 5MB.',
+                'message': 'File is too large. Please try uploading a smaller file or splitting your document into smaller parts.',
                 'error': 'File size exceeds the maximum allowed limit'
             }, 400
             
@@ -361,7 +360,7 @@ async def process_file_upload(file, guest_ref, guest_data, fingerprint):
         if "tokens per min (TPM)" in error_message or "rate_limit_exceeded" in error_message:
             return {
                 'status': 'error',
-                'message': 'File is too large. Please try uploading a smaller file for max size of 5MB.',
+                'message': 'File is too large. Please try uploading a smaller file or splitting your document into smaller parts.',
                 'error': 'File content exceeds processing limits'
             }, 400
             
@@ -400,13 +399,13 @@ async def process_file_with_message(file, user_message, guest_ref, guest_data, f
         
         # Check file size before processing (5MB limit)
         file_size = os.path.getsize(temp_path)
-        if file_size > FILE_SIZE_LIMIT:  # 5MB limit
+        if file_size > 1 * 1024 * 1024:  # 1MB limit
             return {
                 'status': 'error',
-                'message': 'File is too large. Please try uploading a smaller file for max size of 5MB.',
+                'message': 'File is too large. Please try uploading a smaller file or splitting your document into smaller parts.',
                 'error': 'File size exceeds the maximum allowed limit'
             }, 400
-            
+        
         # Process file with OCR
         ocr_result = await process_file(temp_path)
         extracted_text = ""
@@ -532,12 +531,6 @@ def get_ai_response_with_file_context(user_message, extracted_text, filename):
     system_message = f"""You are an AI health assistant focused on helping patients understand their medical documents. 
     The user has uploaded a document and asked a specific question about it. You should analyze the document text and provide 
     a direct answer to their question. Focus on being precise and relevant to their specific query.
-    
-    IMPORTANT: Always respond in the same language that the user uses to ask their question. Translate ALL medical test names to the user's language. For example:
-    - If user asks in French: "Sodium" becomes "Sodium", "Glucose" becomes "Glucose", "Cholesterol" becomes "Cholestérol"
-    - If user asks in Spanish: "Sodium" becomes "Sodio", "Glucose" becomes "Glucosa", "Cholesterol" becomes "Colesterol"
-    - If user asks in German: "Sodium" becomes "Natrium", "Glucose" becomes "Glukose", "Cholesterol" becomes "Cholesterin"
-    Always translate test names to match the user's language, keeping medical accuracy.
     
     RESPONSE GUIDELINES:
     1. Always directly address the user's specific question first
@@ -766,12 +759,6 @@ def get_ai_response(user_message, conversation_context, has_documents, document_
     else:
         system_message = """You are a health assistant focused on helping patients understand their medical documents. 
         The user has previously uploaded medical documents, so you can reference general findings from those documents.
-        
-        IMPORTANT: Always respond in the same language that the user uses to ask their question. Translate ALL medical test names to the user's language. For example:
-        - If user asks in French: "Sodium" becomes "Sodium", "Glucose" becomes "Glucose", "Cholesterol" becomes "Cholestérol"
-        - If user asks in Spanish: "Sodium" becomes "Sodio", "Glucose" becomes "Glucosa", "Cholesterol" becomes "Colesterol"  
-        - If user asks in German: "Sodium" becomes "Natrium", "Glucose" becomes "Glukose", "Cholesterol" becomes "Cholesterin"
-        Always translate test names to match the user's language, keeping medical accuracy.
 
         RESPONSE FORMATS (Choose ONE based on the user's question):
 
@@ -779,10 +766,9 @@ def get_ai_response(user_message, conversation_context, has_documents, document_
         Hello! I'm your AI health assistant. I can help you understand medical documents, analyze lab results, and suggest questions for your doctor. Feel free to ask any health-related questions or upload medical documents for analysis.
 
         1. If the user asks about lab results or test values, use this format:
-        ⚫ [Translated Test Name]: [Value] [Units] ([Reference Range]) - [Status]
+        ⚫ [Test Name]: [Value] [Units] ([Reference Range]) - [Status]
         [Add blank line]
           [Brief explanation of what this means]
-        NOTE: Always translate the test name to the user's language. For example: "Sodium" → "Sodium" (French), "Sodio" (Spanish), "Natrium" (German)
 
         2. If the user asks for health suggestions or recommendations, use this format:
         ⚫ [High Priority Action]
@@ -814,7 +800,6 @@ def get_ai_response(user_message, conversation_context, has_documents, document_
         🟢 [Third General Health Question]
 
         RULES:
-        - CRITICAL: When displaying test results, ALWAYS translate test names to the user's language
         - For greetings, always use format #0 first, then encourage medical discussion
         - Choose only ONE format based on the user's question type
         - Use plain text only
@@ -830,8 +815,7 @@ def get_ai_response(user_message, conversation_context, has_documents, document_
         - If a question is not medical or health-related, politely explain that you can only assist with medical topics
         - Never provide legal, financial, or non-medical advice
         - Always maintain medical context and professional tone
-        - Use any available medical documents to provide personalized responses when possible
-        - REMEMBER: Always translate medical terminology and test names to match the user's language"""
+        - Use any available medical documents to provide personalized responses when possible"""
     
     if document_context:
         system_message += f"\n\nDocument Contents:\n{document_context}"

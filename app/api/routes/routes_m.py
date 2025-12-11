@@ -11,9 +11,12 @@ from flask import Blueprint, request, jsonify
 from werkzeug.utils import secure_filename
 import tempfile
 import json
+import uuid
+from datetime import datetime, timezone
 from .services.guest_services import generate_ai_response
+from .models.chat_models import ChatSession
 import re
-from app.config import FILE_SIZE_LIMIT
+from app.api.routes.models.activity_models import ActivitySession
 
 logger = logging.getLogger(__name__)
 
@@ -36,21 +39,16 @@ async def upload_files():
         "file_details": []
     }
 
-    auth_header = request.headers.get('Authorization', '')
-    if not auth_header.startswith('Bearer '):
-        return jsonify({"error": "Missing Bearer token"}), 401
+    auth_header = request.headers.get('Authorization')
+    if not auth_header:
+        return jsonify({"error": "No authorization header"}), 401
 
     try:
-        token = auth_header.split(' ', 1)[1]
+        token = auth_header.split(' ')[1]
         decoded_token = auth.verify_id_token(token)
         user_id = decoded_token['uid']
         response_data["user_id"] = user_id
-    except IndexError:
-        return jsonify({"error": "Invalid Authorization header format"}), 401
-    except Exception as e:
-        return jsonify({"error": "Invalid or expired token"}), 401
 
-    try:
         if 'files' not in request.files:
             return jsonify({"error": "No files uploaded"}), 400
 
@@ -72,18 +70,14 @@ async def upload_files():
             if not file or not file.filename:
                 continue
 
-            temp_dir = None
-            temp_path = None
-            
             try:
                 temp_dir = tempfile.mkdtemp()
                 temp_path = os.path.join(temp_dir, secure_filename(file.filename))
                 file.save(temp_path)
-                file.close()  # Close the uploaded file
                 
                 # Check file size before processing (5MB limit)
                 file_size = os.path.getsize(temp_path)
-                if file_size > FILE_SIZE_LIMIT:  # 5MB limit
+                if file_size > 1 * 1024 * 1024:  # 1MB limit
                     response_data["message"] = "File is too large. Please try uploading a smaller file or splitting your document into smaller parts."
                     response_data["skipped_files"] = [file.filename]
                     return jsonify(response_data), 400
@@ -99,65 +93,48 @@ async def upload_files():
                         combined_text.append(extracted_text)
                         
                         unique_filename = generate_unique_filename(file.filename)
+                        
                         cloud_path = f"uploads/{user_id}/{unique_filename}"
-                        logger.info(f"Uploading file to Firebase: {cloud_path}")
+                        download_url = firebase_handler.upload_file(temp_path, cloud_path)
                         
-                        # Create document reference first
-                        doc_ref = db.collection('users').document(user_id).collection('documents').document()
-                        
-                        # Set initial document data
-                        doc_data = {
+                        doc_ref = db.collection('users').document(user_id).collection('documents').add({
                             'filename': file.filename,
                             'savedAs': unique_filename,
                             'uploadDate': firestore.SERVER_TIMESTAMP,
                             'extractedText': extracted_text,
-                            'status': 'processing'
-                        }
-                        # Save document first
-                        doc_ref.set(doc_data)
-                        medical_files.append(file.filename)
-                        
-                        # Then try upload
-                        download_url = firebase_handler.upload_file(temp_path, cloud_path)
-                        logger.info(f"File uploaded successfully, URL: {download_url}")
-                        
-                        # Update with storage URL
-                        doc_ref.update({
                             'storageUrl': download_url,
                             'status': 'processed'
                         })
+                        medical_files.append(file.filename)
                         
+                        # Add the document ID to the response
                         response_data["file_details"].append({
                             "filename": file.filename,
                             "storageUrl": download_url,
                             "extractedText": extracted_text,
-                            "documentId": doc_ref.id
+                            "documentId": doc_ref.id  # Include document ID in response
                         })
+                        
                     else:
                         skipped_files.append(file.filename)
             except Exception as e:
                 error_message = str(e)
                 logger.error(f"Error processing file: {error_message}")
                 
-                if "longer than 1048487 bytes" in error_message:
+                # Check for Firestore size limit error
+                if "longer than 1048487 bytes" in error_message:  # 1MB in bytes
                     skipped_files.append(file.filename)
                     response_data["message"] = "File is too large. Please try uploading a smaller file or splitting your document into smaller parts."
                 else:
                     skipped_files.append(file.filename)
             finally:
-                # Close and cleanup files
                 if temp_path and os.path.exists(temp_path):
                     try:
-                        os.close(os.open(temp_path, os.O_RDONLY))  # Force close any remaining file handles
-                        os.remove(temp_path)
+                       os.remove(temp_path)
                     except Exception as e:
-                        logger.error(f"Error removing temporary file: {str(e)}")
-                
+                        print ("Errrrr",e)
                 if temp_dir and os.path.exists(temp_dir):
-                    try:
-                        os.rmdir(temp_dir)
-                    except Exception as e:
-                        logger.error(f"Error removing temporary directory: {str(e)}")
+                    os.rmdir(temp_dir)
 
         response_data["medical_files"] = medical_files
         response_data["skipped_files"] = skipped_files
@@ -203,7 +180,6 @@ async def upload_files():
                         latest_doc.reference.update(update_data)
                         logger.info("Updated existing lab results document")
                         lab_ref = latest_doc.reference
-                        lab_id = latest_doc.id
                     else:
                         lab_result_data = {
                             'uploadDate': firestore.SERVER_TIMESTAMP,
@@ -214,16 +190,65 @@ async def upload_files():
                             'summary': new_lab_data.get('summary', []),
                             'status': 'processed'
                         }
-                        result = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
-                        timestamp, doc_ref = result
-                        lab_id = doc_ref.id
+                        lab_ref = db.collection('users').document(user_id).collection('labResults').add(lab_result_data)
                         logger.info("Created new lab results document")
                     
-                    # Don't modify the original analysis_result object to avoid JSON serialization issues
-                    lab_result_id = lab_id
+                    analysis_result["lab_result_id"] = lab_ref.id
                     
-                    # Generate AI response based on the analysis
-                    bot_response = generate_ai_response(files[0], analysis_result)  # Using first file for metadata
+                    # Generate AI response
+                    bot_response = generate_ai_response(file, analysis_result)
+                    
+                    # Generate chart data from lab results
+                    chart_data = None
+                    try:
+                        # Get test data from the analysis result
+                        test_data = new_lab_data.get('test_results', [])
+                        
+                        if test_data:
+                            # Process test data for chart
+                            chart_data = {
+                                'labels': [],
+                                'values': [],
+                                'references': [],
+                                'inRange': [],
+                                'originalValues': []
+                            }
+
+                            for test in test_data:
+                                try:
+                                    value_str = str(test.get('value', '0')).split()[0]
+                                    if value_str.replace('.', '').replace('-', '').isdigit():
+                                        value = float(value_str)
+                                        range_str = test.get('range', '')
+                                        
+                                        # Process range string
+                                        range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
+                                        if range_match:
+                                            min_val = float(range_match.group(1))
+                                            max_val = float(range_match.group(2))
+                                            
+                                            # Determine if value is in range
+                                            in_range = min_val <= value <= max_val
+                                            
+                                            # Add to chart data
+                                            chart_data['labels'].append(test.get('name', ''))
+                                            chart_data['values'].append(value)
+                                            chart_data['references'].append(range_str)
+                                            chart_data['inRange'].append(in_range)
+                                            chart_data['originalValues'].append(value)
+                                except (ValueError, AttributeError) as e:
+                                    logger.warning(f"Error processing test data: {str(e)}")
+                                    continue
+
+                            # Only validate if we have data
+                            if chart_data['labels']:
+                                # Validate chart data before using it
+                                if not all(len(chart_data[key]) == len(chart_data['labels']) for key in ['values', 'references', 'inRange', 'originalValues']):
+                                    logger.error("Chart data arrays have inconsistent lengths")
+                                    chart_data = None
+                    except Exception as e:
+                        logger.error(f"Error processing chart data: {str(e)}")
+                        chart_data = None
                     
                     # Store the chat response in user's chat history
                     chat_doc = {
@@ -237,122 +262,52 @@ async def upload_files():
                         }
                     }
                     
+                    # Add chart data to chat document if available
+                    if chart_data and chart_data['labels']:
+                        chat_doc['chartData'] = chart_data
+                    
                     db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
                     
-                    # Keep existing response data and update with new data
-                    response_data.update({
-                        "analysis": {
-                            "analysis": {
-                                "test_results": new_lab_data.get('test_results', []),
-                                "abnormal_values": new_lab_data.get('abnormal_values', []),
-                                "vital_signs": new_lab_data.get('vital_signs', []),
-                                "summary": new_lab_data.get('summary', []),
-                                "loinc_reference": new_lab_data.get('loinc_reference', []),
-                                "medical_images": []
-                            },
-                            "lab_result_id": lab_result_id,
-                            "status": "success",
-                            "type": "full_analysis"
-                        },
-                        "bot_response": bot_response,
-                        "medical_files": [file.filename for file in files],  # Add all processed files to medical_files
-                        "message": bot_response,  # Use bot response as message
-                        "skipped_files": [],  # Clear skipped files since we processed them
-                        "total_files": len(files),
-                        "user_id": user_id
-                    })
-
+                    # Add the bot response and chart data to the response data
+                    response_data["bot_response"] = bot_response
+                    if chart_data and chart_data['labels']:
+                        response_data["chartData"] = chart_data
+                    
+                    response_data["analysis"] = analysis_result
+                    response_data["message"] = "Files processed successfully with medical data analysis"
                 except Exception as e:
                     logger.error(f"Error storing lab results: {str(e)}")
-                    response_data.update({
-                        "analysis": {
-                            "analysis": {
-                                "test_results": [],
-                                "abnormal_values": [],
-                                "vital_signs": [],
-                                "summary": [],
-                                "loinc_reference": [],
-                                "medical_images": []
-                            },
-                            "status": "error",
-                            "type": "error",
-                            "error": str(e)
-                        },
-                        "bot_response": f"Error processing results: {str(e)}",
-                        "message": f"Error processing results: {str(e)}",
-                        "medical_files": [],
-                        "skipped_files": [file.filename for file in files],  # Add failed files to skipped
-                        "total_files": len(files)
-                    })
+                    analysis_result["lab_storage_error"] = str(e)
             else:
-                response_data.update({
-                    "analysis": {
-                        "analysis": {
-                            "test_results": [],
-                            "abnormal_values": [],
-                            "vital_signs": [],
-                            "summary": [],
-                            "loinc_reference": [],
-                            "medical_images": []
-                        },
-                        "status": "error",
-                        "type": "error",
-                        "error": "Analysis not successful"
-                    },
-                    "bot_response": "Analysis was not successful. Please try again.",
-                    "message": "Analysis was not successful, Please try uploading any other file.",
-                    "medical_files": [],
-                    "skipped_files": [file.filename for file in files],  # Add failed files to skipped
-                    "total_files": len(files)
-                })
+                logger.warning(f"Analysis not successful. Status: {analysis_result.get('status')}")
+                response_data["analysis"] = analysis_result
+                
+                # Add user-friendly error message
+                if analysis_result.get("type") == "file_too_large":
+                    response_data["message"] = "File is too large. Please try uploading a smaller file or splitting your document into smaller parts."
+                else:
+                    response_data["message"] = "Analysis was not successful"
         else:
-            response_data.update({
+            response_data["message"] = "No medical data found in the uploaded files"
+            response_data["analysis"] = {
+                "status": "success",
+                "message": "No medical data found to analyze",
                 "analysis": {
-                    "analysis": {
-                        "test_results": [],
-                        "abnormal_values": [],
-                        "vital_signs": [],
-                        "summary": [],
-                        "loinc_reference": [],
-                        "medical_images": []
-                    },
-                    "status": "success",
-                    "type": "no_medical_data"
-                },
-                "bot_response": "I've reviewed the uploaded files but couldn't find any medical data to analyze. Please make sure to upload medical documents such as lab reports, test results, or medical records for analysis.",
-                "message": "No medical data found in the uploaded files",
-                "medical_files": [],
-                "skipped_files": [file.filename for file in files],  # Add non-medical files to skipped
-                "total_files": len(files)
-            })
+                    "test_results": [],
+                    "abnormal_values": [],
+                    "vital_signs": [],
+                    "summary": []
+                }
+            }
+            # Add a generic response for non-medical files
+            # response_data["bot_response"] = "No medical data found in the uploaded files. Try uploading any other file."
+            response_data["bot_response"] = "I've reviewed the uploaded files but couldn't find any medical data to analyze. Please make sure to upload medical documents such as lab reports, test results, or medical records for analysis."
 
         return jsonify(response_data), 200
 
     except Exception as e:
         logger.error(f"Error in upload_files: {str(e)}")
-        return jsonify({
-            "analysis": {
-                "analysis": {
-                    "test_results": [],
-                    "abnormal_values": [],
-                    "vital_signs": [],
-                    "summary": [],
-                    "loinc_reference": [],
-                    "medical_images": []
-                },
-                "status": "error",
-                "type": "error",
-                "error": str(e)
-            },
-            "bot_response": f"An error occurred: {str(e)}",
-            "file_details": [],
-            "files": [],
-            "medical_files": [],
-            "message": str(e),
-            "skipped_files": [],
-            "total_files": 0,
-            "user_id": user_id
-        }), 500
+        return jsonify({"error": str(e)}), 500
 
 @routes_blueprint.route('/documents', methods=['GET'])
 def get_user_documents():
@@ -777,127 +732,506 @@ def generate_questions(user_id):
             'error': str(e)
         }), 500
 
-@routes_blueprint.route('/get-latest-lab-data', methods=['GET'])
-def get_latest_lab_data():
-    auth_header = request.headers.get('Authorization', '')
-    if not auth_header.startswith('Bearer '):
-        return jsonify({"error": "Missing Bearer token"}), 401
+@routes_blueprint.route('/upload-session', methods=['POST'])
+async def upload_file_with_session():
+    """Upload a file and create a session with the response"""
+    auth_header = request.headers.get('Authorization')
+    if not auth_header:
+        return jsonify({"error": "No authorization header"}), 401
 
     try:
-        token = auth_header.split(' ', 1)[1]
+        token = auth_header.split(' ')[1]
         decoded_token = auth.verify_id_token(token)
         user_id = decoded_token['uid']
-    except IndexError:
-        return jsonify({"error": "Invalid Authorization header format"}), 401
-    except Exception as e:
-        return jsonify({"error": "Invalid or expired token"}), 401
 
-    try:
-        # Get limit parameter for documents (used when called from graph requests)
-        limit = request.args.get('limit', '1')
-        try:
-            limit = int(limit)
-            # Limit to reasonable bounds
-            limit = max(1, min(limit, 5))  # Between 1 and 5
-        except (ValueError, TypeError):
-            limit = 1
+        if 'file' not in request.files:
+            return jsonify({"error": "No file uploaded"}), 400
 
-        # Get the latest lab results for the user
-        lab_results_ref = db.collection('users').document(user_id).collection('labResults')\
-            .order_by('uploadDate', direction=firestore.Query.DESCENDING).limit(limit)
+        file = request.files['file']
+        if not file or not file.filename:
+            return jsonify({"error": "Invalid file"}), 400
+
+        # Get user message if provided
+        user_message = request.form.get('message', '')
+        custom_prompt = request.form.get('custom_prompt')
         
-        lab_docs = lab_results_ref.get()
-        if not lab_docs or len(list(lab_docs)) == 0:
-            return jsonify({
-                "analysis": {
-                    "analysis": {
-                        "test_results": [],
-                        "abnormal_values": [],
-                        "vital_signs": [],
-                        "summary": [],
-                        "loinc_reference": [],
-                        "medical_images": []
-                    },
-                    "status": "success",
-                    "type": "no_data"
-                },
-                "bot_response": "No lab results found. Please upload your medical documents for analysis.",
-                "file_details": [],
-                "files": [],
-                "medical_files": [],
-                "message": "No lab results found",
-                "skipped_files": [],
-                "total_files": 0,
-                "user_id": user_id
-            }), 200
+        # Get session ID if provided (for adding to existing session)
+        existing_session_id = request.form.get('sessionId')
 
-        latest_doc = list(lab_docs)[0]
-        lab_data = latest_doc.to_dict()
+        # Generate unique session ID (use existing one if provided)
+        if existing_session_id:
+            session_id = existing_session_id
+            logger.info(f"Using existing session ID: {session_id}")
+        else:
+            session_id = f"session_{uuid.uuid4().hex}"
+            logger.info(f"Creating new session ID: {session_id}")
+            
+        timestamp = datetime.now(timezone.utc)
 
-        # Get only the latest source document
-        source_documents = lab_data.get('sourceDocuments', [])
-        latest_source = source_documents[-1] if source_documents else None
+        try:
+            temp_dir = tempfile.mkdtemp()
+            temp_path = os.path.join(temp_dir, secure_filename(file.filename))
+            file.save(temp_path)
+            
+            # Check file size
+            file_size = os.path.getsize(temp_path)
+            if file_size > 1 * 1024 * 1024:  # 1MB limit
+                return jsonify({
+                    "error": "File is too large. Please try uploading a smaller file.",
+                    "session_id": session_id
+                }), 400
+            
+            # Process file with OCR
+            ocr_result = await process_file(temp_path)
+            extracted_text = ""
+            
+            if isinstance(ocr_result, dict) and "text" in ocr_result:
+                extracted_text = ocr_result["text"]
 
-        # Format the response in the same structure as file upload response
-        test_results = []
-        for result in lab_data.get('testResults', []):
-            test_results.append({
-                "name": result.get('name', ''),
-                "value": result.get('value', ''),
-                "units": result.get('units', ''),
-                "range": result.get('range', ''),
-                "status": result.get('status', 'Normal'),
-                "loinc": result.get('loinc', '')
+            if not extracted_text:
+                return jsonify({
+                    "error": "Could not extract text from the file",
+                    "session_id": session_id
+                }), 400
+
+            if not has_medical_data(extracted_text):
+                return jsonify({
+                    "error": "No medical data found in the file",
+                    "session_id": session_id
+                }), 400
+
+            # Generate unique filename and upload to Firebase
+            unique_filename = generate_unique_filename(file.filename)
+            cloud_path = f"sessions/{user_id}/{session_id}/{unique_filename}"
+            download_url = firebase_handler.upload_file(temp_path, cloud_path)
+            
+            # Store document info
+            doc_ref, doc_id = db.collection('users').document(user_id).collection('documents').add({
+                'filename': file.filename,
+                'savedAs': unique_filename,
+                'uploadDate': firestore.SERVER_TIMESTAMP,
+                'extractedText': extracted_text,
+                'storageUrl': download_url,
+                'status': 'processed',
+                'sessionId': session_id
             })
 
-        response_data = {
-            "analysis": {
-                "analysis": {
-                    "test_results": test_results,
-                    "abnormal_values": lab_data.get('abnormalValues', []),
-                    "vital_signs": lab_data.get('vitalSigns', []),
-                    "summary": lab_data.get('summary', []),
-                    "loinc_reference": lab_data.get('loincReference', []),
-                    "medical_images": []
-                },
-                "lab_result_id": latest_doc.id,
-                "status": "success",
-                "type": "full_analysis"
-            },
-            "bot_response": "Here are your latest lab results.",
-            "file_details": [],
-            "files": [],
-            "medical_files": [latest_source] if latest_source else [],
-            "message": "Files processed successfully with medical data analysis",
-            "skipped_files": [],  # Empty array as shown in screenshot
-            "total_files": 1,
-            "user_id": user_id
-        }
+            # Extract the actual string ID from the DocumentReference
+            actual_doc_id = doc_id.id if hasattr(doc_id, 'id') else str(doc_id)
 
-        return jsonify(response_data), 200
+            # Analyze the extracted text
+            analysis_result = lab_analyzer.analyze_text(extracted_text, custom_prompt=custom_prompt)
+            
+            # Debug: Check analysis_result
+            logger.info(f"Analysis result type: {type(analysis_result)}")
+            if isinstance(analysis_result, dict):
+                logger.info(f"Analysis result keys: {list(analysis_result.keys())}")
+            
+            # Generate AI response
+            bot_response = generate_ai_response(file, analysis_result)
+            
+            # Generate chart data from lab results
+            chart_data = None
+            try:
+                # Get test data from the analysis result
+                new_lab_data = analysis_result.get("analysis", {})
+                test_data = new_lab_data.get('test_results', [])
+                
+                if test_data:
+                    # Process test data for chart
+                    chart_data = {
+                        'labels': [],
+                        'values': [],
+                        'references': [],
+                        'inRange': [],
+                        'originalValues': []
+                    }
+
+                    for test in test_data:
+                        try:
+                            value_str = str(test.get('value', '0')).split()[0]
+                            if value_str.replace('.', '').replace('-', '').isdigit():
+                                value = float(value_str)
+                                range_str = test.get('range', '')
+                                
+                                # Process range string
+                                range_match = re.search(r'(\d+\.?\d*)\s*-\s*(\d+\.?\d*)', range_str)
+                                if range_match:
+                                    min_val = float(range_match.group(1))
+                                    max_val = float(range_match.group(2))
+                                    
+                                    # Determine if value is in range
+                                    in_range = min_val <= value <= max_val
+                                    
+                                    # Add to chart data
+                                    chart_data['labels'].append(test.get('name', ''))
+                                    chart_data['values'].append(value)
+                                    chart_data['references'].append(range_str)
+                                    chart_data['inRange'].append(in_range)
+                                    chart_data['originalValues'].append(value)
+                        except (ValueError, AttributeError) as e:
+                            logger.warning(f"Error processing test data: {str(e)}")
+                            continue
+
+                    # Only validate if we have data
+                    if chart_data['labels']:
+                        # Validate chart data before using it
+                        if not all(len(chart_data[key]) == len(chart_data['labels']) for key in ['values', 'references', 'inRange', 'originalValues']):
+                            logger.error("Chart data arrays have inconsistent lengths")
+                            chart_data = None
+            except Exception as e:
+                logger.error(f"Error processing chart data: {str(e)}")
+                chart_data = None
+            
+            # Store the chat response in user's chat history
+            chat_doc = {
+                'timestamp': firestore.SERVER_TIMESTAMP,
+                'userMessage': f"[Uploaded file: {file.filename}]",
+                'assistantResponse': bot_response,
+                'userId': user_id,
+                'fileUpload': {
+                    'filename': file.filename,
+                    'documentId': actual_doc_id,
+                    'storageUrl': download_url,
+                    'sessionId': session_id
+                },
+                'sessionId': session_id
+            }
+            
+            # Add chart data to chat document if available
+            if chart_data and chart_data['labels']:
+                chat_doc['chartData'] = chart_data
+            
+            db.collection('users').document(user_id).collection('chatHistory').add(chat_doc)
+
+            # Create final response data
+            final_response = {
+                'status': 'success',
+                'session_id': session_id,
+                'chat_session_id': session_id,
+                'response': bot_response,
+                'file_info': {
+                    'filename': file.filename,
+                    'documentId': actual_doc_id,
+                    'storageUrl': download_url
+                },
+                'timestamp': timestamp.isoformat()
+            }
+            
+            # Add chart data if available
+            if chart_data and chart_data['labels']:
+                final_response['chartData'] = chart_data
+
+            return jsonify(final_response), 200
+
+        except Exception as e:
+            error_message = str(e)
+            logger.error(f"Error processing file: {error_message}")
+            
+            # Store failed session
+            failed_session_data = {
+                'sessionId': session_id,
+                'userId': user_id,
+                'timestamp': timestamp.isoformat(),
+                'file': {
+                    'filename': file.filename,
+                    'originalName': file.filename,
+                    'error': error_message
+                },
+                'status': 'failed',
+                'error': error_message
+            }
+            
+            session_ref = db.collection('users').document(user_id).collection('sessions').document(session_id)
+            session_ref.set(failed_session_data)
+            
+            return jsonify({
+                'error': f'Error processing file: {error_message}',
+                'session_id': session_id
+            }), 500
+
+        finally:
+            # Clean up temporary files
+            if 'temp_path' in locals() and os.path.exists(temp_path):
+                os.remove(temp_path)
+            if 'temp_dir' in locals() and os.path.exists(temp_dir):
+                os.rmdir(temp_dir)
 
     except Exception as e:
-        logger.error(f"Error fetching latest lab data: {str(e)}")
+        logger.error(f"Upload session error: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+@routes_blueprint.route('/sessions/<session_id>', methods=['GET'])
+def get_session(session_id):
+    """Get a specific session by ID"""
+    auth_header = request.headers.get('Authorization')
+    if not auth_header:
+        return jsonify({"error": "No authorization header"}), 401
+
+    try:
+        token = auth_header.split(' ')[1]
+        decoded_token = auth.verify_id_token(token)
+        user_id = decoded_token['uid']
+
+        # Get session from Firestore
+        session_ref = db.collection('users').document(user_id).collection('sessions').document(session_id)
+        session_doc = session_ref.get()
+
+        if not session_doc.exists:
+            return jsonify({"error": "Session not found"}), 404
+
+        session_data = session_doc.to_dict()
         return jsonify({
-            "analysis": {
-                "analysis": {
-                    "test_results": [],
-                    "abnormal_values": [],
-                    "vital_signs": [],
-                    "summary": [],
-                    "loinc_reference": [],
-                    "medical_images": []
-                },
-                "status": "error",
-                "type": "error",
-                "error": str(e)
-            },
-            "bot_response": f"An error occurred: {str(e)}",
-            "file_details": [],
-            "files": [],
-            "medical_files": [],
-            "message": str(e),
-            "skipped_files": [],
-            "total_files": 0,
-            "user_id": user_id
+            'status': 'success',
+            'session': session_data
+        }), 200
+
+    except Exception as e:
+        logger.error(f"Get session error: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+@routes_blueprint.route('/sessions', methods=['GET'])
+def get_user_sessions():
+    """Get all sessions for a user"""
+    auth_header = request.headers.get('Authorization')
+    if not auth_header:
+        return jsonify({"error": "No authorization header"}), 401
+
+    try:
+        token = auth_header.split(' ')[1]
+        decoded_token = auth.verify_id_token(token)
+        user_id = decoded_token['uid']
+
+        # Get all sessions for the user
+        sessions_ref = db.collection('users').document(user_id).collection('sessions')
+        sessions_docs = sessions_ref.order_by('timestamp', direction=firestore.Query.DESCENDING).get()
+
+        sessions = []
+        for doc in sessions_docs:
+            session_data = doc.to_dict()
+            sessions.append(session_data)
+
+        return jsonify({
+            'status': 'success',
+            'sessions': sessions
+        }), 200
+
+    except Exception as e:
+        logger.error(f"Get sessions error: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+@routes_blueprint.route('/sessions/<session_id>', methods=['DELETE'])
+def delete_session(session_id):
+    """Delete a specific session"""
+    auth_header = request.headers.get('Authorization')
+    if not auth_header:
+        return jsonify({"error": "No authorization header"}), 401
+
+    try:
+        token = auth_header.split(' ')[1]
+        decoded_token = auth.verify_id_token(token)
+        user_id = decoded_token['uid']
+
+        # Delete session from Firestore
+        session_ref = db.collection('users').document(user_id).collection('sessions').document(session_id)
+        session_doc = session_ref.get()
+
+        if not session_doc.exists:
+            return jsonify({"error": "Session not found"}), 404
+
+        # Delete the session
+        session_ref.delete()
+
+        return jsonify({
+            'status': 'success',
+            'message': 'Session deleted successfully'
+        }), 200
+
+    except Exception as e:
+        logger.error(f"Delete session error: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+@routes_blueprint.route('/chart-data/<user_id>/<message_id>', methods=['GET'])
+def get_chart_data(user_id, message_id):
+    try:
+        # Verify authorization
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        token = authorization.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+            if decoded_token['uid'] != user_id:
+                return jsonify({'error': 'User ID mismatch'}), 403
+        except Exception as e:
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
+
+        # Get the specific chat message
+        chat_doc = db.collection('users').document(user_id)\
+            .collection('chatHistory').document(message_id).get()
+        
+        if not chat_doc.exists:
+            return jsonify({
+                'status': 'error',
+                'error': 'Message not found'
+            }), 404
+
+        chat_data = chat_doc.to_dict()
+        chart_data = chat_data.get('chartData')
+
+        if not chart_data:
+            return jsonify({
+                'status': 'error',
+                'error': 'No chart data available for this message'
+            }), 404
+
+        return jsonify({
+            'status': 'success',
+            'data': chart_data
+        }), 200
+
+    except Exception as e:
+        logger.error(f"Error fetching chart data: {str(e)}")
+        return jsonify({
+            'status': 'error',
+            'error': str(e)
         }), 500
+
+@routes_blueprint.route('/chat-history/<user_id>', methods=['GET'])
+def get_chat_history(user_id):
+    try:
+        # Verify authorization
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        token = authorization.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+            if decoded_token['uid'] != user_id:
+                return jsonify({'error': 'User ID mismatch'}), 403
+        except Exception as e:
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
+
+        # Get user's documents first
+        docs = db.collection('users').document(user_id).collection('documents')\
+            .order_by('uploadDate', direction=firestore.Query.DESCENDING)\
+            .stream()
+        
+        available_documents = {}
+        for doc in docs:
+            doc_data = doc.to_dict()
+            available_documents[doc.id] = {
+                'filename': doc_data.get('filename', ''),
+                'uploadDate': doc_data.get('uploadDate'),
+                'storageUrl': doc_data.get('storageUrl', '')
+            }
+
+        # Get chat history
+        chat_docs = db.collection('users').document(user_id).collection('chatHistory')\
+            .order_by('timestamp', direction=firestore.Query.ASCENDING)\
+            .limit(50)\
+            .stream()
+
+        chat_history = []
+        for doc in chat_docs:
+            chat_data = doc.to_dict()
+            timestamp = chat_data.get('timestamp')
+            if timestamp:
+                timestamp = timestamp.strftime('%Y-%m-%d %H:%M:%S') if hasattr(timestamp, 'strftime') else None
+            
+            # Include chart data in history entry
+            history_entry = {
+                'id': doc.id,
+                'userMessage': chat_data.get('userMessage', ''),
+                'assistantResponse': chat_data.get('assistantResponse', ''),
+                'timestamp': timestamp,
+                'hasDocuments': chat_data.get('hasDocuments', False),
+                'fileContext': chat_data.get('fileContext', {}),
+                'chartData': chat_data.get('chartData', None)  # Include chart data
+            }
+            chat_history.append(history_entry)
+
+        return jsonify({
+            'status': 'success',
+            'data': {
+                'history': chat_history,
+                'hasDocuments': bool(available_documents),
+                'availableDocuments': list(available_documents.values())
+            }
+        }), 200
+
+    except Exception as e:
+        logger.error(f"Error fetching chat history: {str(e)}")
+        return jsonify({
+            'status': 'error',
+            'error': str(e)
+        }), 500
+
+@routes_blueprint.route('/activity-sessions/', methods=['POST'])
+def create_activity_session():
+    data = request.get_json()
+    user_id = data['user_id']
+    activity_type = data['activity_type']
+    title = data.get('title')
+    original_session_id = data.get('original_session_id')
+
+    print(f"[DEBUG] Creating activity session for user: {user_id}, activity: {activity_type}, title: {title}, original_session_id: {original_session_id}")
+
+    session_id = ActivitySession.create_session(user_id, activity_type, title)
+    print(f"[DEBUG] Created activity session with ID: {session_id}")
+
+    # Copy messages from original session if provided, but only if not already present
+    if original_session_id:
+        session_ref = db.collection('activity_sessions').document(session_id)
+        session_doc = session_ref.get()
+        existing_data = session_doc.to_dict() if session_doc.exists else {}
+        # Only copy if 'messages' is not present or is empty
+        if ('messages' not in existing_data) or (not existing_data['messages']):
+            # Try root-level chat_sessions first
+            original_session_ref = db.collection('chat_sessions').document(original_session_id)
+            original_session = original_session_ref.get()
+            print(f"[DEBUG] Root-level chat_sessions exists: {original_session.exists}")
+            if not original_session.exists:
+                # Try under users/{user_id}/chat_sessions
+                original_session_ref = db.collection('users').document(user_id).collection('chat_sessions').document(original_session_id)
+                original_session = original_session_ref.get()
+                print(f"[DEBUG] users/{{user_id}}/chat_sessions exists: {original_session.exists}")
+            if original_session.exists:
+                # Fetch messages from subcollection
+                messages = []
+                messages_collection = original_session_ref.collection('messages').order_by('timestamp').stream()
+                for msg_doc in messages_collection:
+                    msg_data = msg_doc.to_dict()
+                    messages.append(msg_data)
+                print(f"[DEBUG] Copying {len(messages)} messages to activity session (from subcollection)")
+                session_ref.update({'messages': messages})
+            else:
+                print("[DEBUG] Original session not found in chat_sessions collection (root or under user)")
+        else:
+            print("[DEBUG] Activity session already has messages, not overwriting.")
+
+    return jsonify({"session_id": session_id})
+
+@routes_blueprint.route('/activity-sessions/<user_id>', methods=['GET'])
+def get_user_activity_sessions(user_id):
+    sessions = ActivitySession.get_user_sessions(user_id)
+    return jsonify(sessions)
+
+@routes_blueprint.route('/activity-session/<session_id>', methods=['GET'])
+def get_activity_session(session_id):
+    session = ActivitySession.get_session(session_id)
+    if not session:
+        return jsonify({"error": "Activity session not found"}), 404
+    return jsonify(session)
+
+@routes_blueprint.route('/activity-session/<session_id>', methods=['DELETE'])
+def delete_activity_session(session_id):
+    ActivitySession.delete_session(session_id)
+    return jsonify({"detail": "Activity session deleted"})
+
+@routes_blueprint.route('/activity-sessions/<user_id>', methods=['DELETE'])
+def delete_user_activity_sessions(user_id):
+    ActivitySession.delete_user_sessions(user_id)
+    return jsonify({"detail": "All activity sessions for user deleted"})

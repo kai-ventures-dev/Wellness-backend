@@ -22,9 +22,6 @@ try:
 
     TEMP_DIR = Path("temp")
 
-    # File size limit configuration (5MB = 5 * 1024 * 1024 bytes)
-    FILE_SIZE_LIMIT = 5 * 1024 * 1024  # 5MB in bytes
-
     ALLOWED_EXTENSIONS = {
         '.jpg', '.jpeg', '.png', '.pdf', '.txt', '.doc', '.docx'
     }

@@ -21,8 +21,10 @@ class FirebaseHandler:
     def upload_file(self, local_path: str, cloud_path: str) -> str:
         """Upload a file to Firebase Storage and return its URL"""
         try:
-            self.storage.child(cloud_path).put(local_path)
-            return self.storage.child(cloud_path).get_url(None)
+            blob = bucket.blob(cloud_path)
+            # upload_from_filename uses a context manager internally, so it always closes the file
+            blob.upload_from_filename(local_path)
+            return blob.public_url
         except Exception as e:
             logger.error(f"Error uploading file to Firebase: {str(e)}")
             raise

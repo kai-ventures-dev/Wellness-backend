@@ -174,6 +174,140 @@ async def get_impact_analysis(user_id):
         logger.error(f"Impact analysis error: {str(e)}")
         return jsonify({'error': str(e)}), 500
 
+@health_blueprint.route('/improvement-tracking/<user_id>', methods=['GET'])
+def get_health_improvement_tracking(user_id):
+    """
+    Get comprehensive health improvement tracking analysis
+    Analyzes whether user activities are improving their health metrics
+    """
+    try:
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        # Verify Firebase token
+        token = authorization.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+            if decoded_token['uid'] != user_id:
+                return jsonify({'error': 'User ID mismatch'}), 403
+        except Exception as e:
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
+
+        # Get time period from query parameters
+        time_period = request.args.get('time_period', '90')
+        try:
+            time_period_days = int(time_period)
+        except ValueError:
+            time_period_days = 90
+
+        # Import the effectiveness analyzer
+        from app.services.activity_effectiveness_analyzer import ActivityEffectivenessAnalyzer
+        
+        # Generate health improvement analysis
+        result = ActivityEffectivenessAnalyzer.track_health_improvements(user_id, time_period_days)
+        
+        if result['status'] == 'success':
+            return jsonify({
+                'status': 'success',
+                'data': result,
+                'message': 'Health improvement analysis completed successfully'
+            }), 200
+        else:
+            return jsonify({
+                'status': 'error',
+                'message': result.get('message', 'Analysis failed'),
+                'data': result
+            }), 400
+
+    except Exception as e:
+        logger.error(f"Error in health improvement tracking: {str(e)}")
+        return jsonify({'error': f'Error tracking health improvements: {str(e)}'}), 500
+
+@health_blueprint.route('/improvement-summary/<user_id>', methods=['GET'])
+def get_health_improvement_summary(user_id):
+    """
+    Get a simplified summary of health improvements
+    Returns key insights and top activities for health improvement
+    """
+    try:
+        # Get authorization header
+        authorization = request.headers.get('Authorization')
+        if not authorization or not authorization.startswith('Bearer '):
+            return jsonify({'error': 'No valid authorization header'}), 401
+
+        # Verify Firebase token
+        token = authorization.split(' ')[1]
+        try:
+            decoded_token = auth.verify_id_token(token)
+            if decoded_token['uid'] != user_id:
+                return jsonify({'error': 'User ID mismatch'}), 403
+        except Exception as e:
+            return jsonify({'error': f'Invalid token: {str(e)}'}), 401
+
+        # Get time period from query parameters
+        time_period = request.args.get('time_period', '90')
+        try:
+            time_period_days = int(time_period)
+        except ValueError:
+            time_period_days = 90
+
+        # Import the effectiveness analyzer
+        from app.services.activity_effectiveness_analyzer import ActivityEffectivenessAnalyzer
+        
+        # Generate health improvement analysis
+        result = ActivityEffectivenessAnalyzer.track_health_improvements(user_id, time_period_days)
+        
+        if result['status'] == 'success':
+            # Create simplified summary
+            improvement_scores = result.get('improvement_scores', {})
+            health_trends = result.get('health_trends', {})
+            improvement_insights = result.get('improvement_insights', [])
+            
+            # Get top 3 activities
+            top_activities = list(improvement_scores.items())[:3] if improvement_scores else []
+            
+            # Get health trend summary
+            positive_trends = [trend for trend in health_trends.values() if trend.get('is_positive', False)]
+            negative_trends = [trend for trend in health_trends.values() if not trend.get('is_positive', False)]
+            
+            summary = {
+                'overall_progress': {
+                    'total_metrics': len(health_trends),
+                    'improving_metrics': len(positive_trends),
+                    'declining_metrics': len(negative_trends),
+                    'improvement_percentage': round((len(positive_trends) / len(health_trends) * 100) if health_trends else 0, 1)
+                },
+                'top_activities': [
+                    {
+                        'activity': activity,
+                        'score': data['score'],
+                        'improvement_rate': data.get('correlation_data', {}).get('improvement_rate', 0),
+                        'confidence': data.get('correlation_data', {}).get('confidence', 'low')
+                    }
+                    for activity, data in top_activities
+                ],
+                'key_insights': improvement_insights[:3] if improvement_insights else [],
+                'analysis_period_days': time_period_days
+            }
+            
+            return jsonify({
+                'status': 'success',
+                'data': summary,
+                'message': 'Health improvement summary generated successfully'
+            }), 200
+        else:
+            return jsonify({
+                'status': 'error',
+                'message': result.get('message', 'Analysis failed'),
+                'data': result
+            }), 400
+
+    except Exception as e:
+        logger.error(f"Error in health improvement summary: {str(e)}")
+        return jsonify({'error': f'Error generating health improvement summary: {str(e)}'}), 500
+
 def get_test_recommendations(test_name, status):
     """Get recommendations based on test name and status"""
     recommendations = {

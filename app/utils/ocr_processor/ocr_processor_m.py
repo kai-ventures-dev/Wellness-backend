@@ -2,7 +2,7 @@ import io
 import logging
 from pathlib import Path
 import time
-from .files_proecssing import process_pdf, process_docx, process_image, process_text
+from .files_processing import process_pdf, process_docx, process_image, process_text
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +44,7 @@ def check_dependencies(POPPLER_PATH):
     """Check if required dependencies are properly installed"""
     poppler_path = Path(POPPLER_PATH)
     if not poppler_path.exists() or not (poppler_path / 'pdftoppm.exe').exists():
+        # pdftoppm.exe is the main tool used to convert PDF pages to images.
         raise Exception(
             "Poppler is not properly installed. Please install from "
             "https://github.com/oschwartz10612/poppler-windows/releases/ "

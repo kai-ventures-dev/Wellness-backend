@@ -513,12 +513,12 @@ def login():
             'details': str(e)
         }), 500
 
+
 @auth_blueprint.route('/social-login', methods=['POST'])
 def social_login():
     """
-    Handle social login (Google, Facebook, etc.) from frontend
+    Handle social login (Google, etc.) from frontend
     Expects user data and access token from Firebase Auth
-    Creates new account even if email already exists with different provider
     """
     try:
         data = request.get_json()
@@ -559,17 +559,17 @@ def social_login():
                 'details': 'The provided access token is invalid or expired'
             }), 401
         
-        # Check if user exists in Firestore with this UID
+        # Check if user exists in Firestore
         user_doc = db.collection('users').document(user_data['uid']).get()
         
         if user_doc.exists:
-            # User exists with this UID - update last login and return user data
+            # User exists - update last login and return user data
             existing_user_data = user_doc.to_dict()
             
             # Update user data
             update_data = {
                 'lastLogin': firestore.SERVER_TIMESTAMP,
-                'emailVerified': True,  # Force email verified for social login
+                'emailVerified': user_data.get('emailVerified', True),
                 'provider': user_data['provider']
             }
             
@@ -603,28 +603,18 @@ def social_login():
             return jsonify(response_data), 200
             
         else:
-            # User doesn't exist with this UID - create new user
-            # Even if email exists with different provider, create new account
+            # User doesn't exist - create new user
             new_user_data = {
                 'email': user_data['email'],
                 'firstName': user_data.get('firstName', ''),
                 'lastName': user_data.get('lastName', ''),
                 'displayName': user_data.get('displayName', ''),
                 'photoURL': user_data.get('photoURL', ''),
-                'emailVerified': True,  # Social login emails are considered verified
+                'emailVerified': user_data.get('emailVerified', True),
                 'provider': user_data['provider'],
                 'createdAt': firestore.SERVER_TIMESTAMP,
-                'lastLogin': firestore.SERVER_TIMESTAMP,
-                'socialLogin': True  # Mark as social login account
+                'lastLogin': firestore.SERVER_TIMESTAMP
             }
-            
-            # Check if email already exists with different provider
-            email_query = db.collection('users').where('email', '==', user_data['email']).limit(1).get()
-            if email_query:
-                existing_user = email_query[0].to_dict()
-                logger.info(f"Email {user_data['email']} already exists with provider {existing_user.get('provider')}, creating new account with provider {user_data['provider']}")
-                new_user_data['emailExistsWithOtherProvider'] = True
-                new_user_data['otherProvider'] = existing_user.get('provider')
             
             db.collection('users').document(user_data['uid']).set(new_user_data)
             
@@ -992,11 +982,47 @@ def update_profile_photo():
                 # Get the direct download URL
                 photo_url = f"https://storage.googleapis.com/{bucket.name}/{filename}"
                 
-                # Update Firestore
-                db.collection('users').document(user_id).update({
-                    'photoURL': photo_url,
-                    'lastUpdated': firestore.SERVER_TIMESTAMP
-                })
+                # Check if user document exists
+                user_doc = db.collection('users').document(user_id).get()
+                
+                if user_doc.exists:
+                    # Update existing user document
+                    db.collection('users').document(user_id).update({
+                        'photoURL': photo_url,
+                        'lastUpdated': firestore.SERVER_TIMESTAMP
+                    })
+                else:
+                    # Create new user document if it doesn't exist
+                    logger.warning(f"User document not found for {user_id}, creating new document")
+                    
+                    # Get user info from Firebase Auth
+                    try:
+                        user_record = auth.get_user(user_id)
+                        new_user_data = {
+                            'email': user_record.email,
+                            'firstName': user_record.display_name.split()[0] if user_record.display_name else '',
+                            'lastName': ' '.join(user_record.display_name.split()[1:]) if user_record.display_name and len(user_record.display_name.split()) > 1 else '',
+                            'displayName': user_record.display_name or '',
+                            'photoURL': photo_url,
+                            'emailVerified': user_record.email_verified,
+                            'createdAt': firestore.SERVER_TIMESTAMP,
+                            'lastLogin': firestore.SERVER_TIMESTAMP,
+                            'lastUpdated': firestore.SERVER_TIMESTAMP
+                        }
+                        
+                        db.collection('users').document(user_id).set(new_user_data)
+                        logger.info(f"Created new user document for {user_id}")
+                        
+                    except Exception as auth_err:
+                        logger.error(f"Failed to get user info from Firebase Auth: {str(auth_err)}")
+                        # Create minimal user document
+                        minimal_user_data = {
+                            'photoURL': photo_url,
+                            'lastUpdated': firestore.SERVER_TIMESTAMP,
+                            'createdAt': firestore.SERVER_TIMESTAMP
+                        }
+                        db.collection('users').document(user_id).set(minimal_user_data)
+                        logger.info(f"Created minimal user document for {user_id}")
 
                 return jsonify({
                     'status': 'success',
