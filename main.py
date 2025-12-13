@@ -4,6 +4,10 @@ import firebase_admin
 from firebase_admin import credentials, storage
 from flask import Flask, send_from_directory, request, Response
 from flask_cors import CORS
+from dotenv import load_dotenv
+
+# Load environment variables from .env file
+load_dotenv()
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
