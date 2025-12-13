@@ -2,7 +2,7 @@ import os
 import logging
 import firebase_admin
 from firebase_admin import credentials, storage
-from flask import Flask, send_from_directory, request
+from flask import Flask, send_from_directory, request, Response
 from flask_cors import CORS
 
 # Configure logging
@@ -131,6 +131,37 @@ app.register_blueprint(chat_blueprint, url_prefix='/api/chat')
 app.register_blueprint(guest_routes, url_prefix='/api/guest')
 app.register_blueprint(recommendations_blueprint, url_prefix='/api/recommendations')
 
+# Add before_request handler to explicitly handle OPTIONS preflight requests
+@app.before_request
+def handle_preflight():
+    """Explicitly handle OPTIONS preflight requests to ensure CORS headers are set"""
+    if request.method == 'OPTIONS':
+        origin = request.headers.get('Origin')
+        
+        # Check if origin is allowed
+        is_allowed = False
+        if origin:
+            if origin in allowed_origins:
+                is_allowed = True
+            elif os.getenv('CORS_ALLOWED_ORIGINS'):
+                env_origins = [o.strip() for o in os.getenv('CORS_ALLOWED_ORIGINS').split(',')]
+                if origin in env_origins:
+                    is_allowed = True
+        
+        if is_allowed:
+            response = Response()
+            response.headers['Access-Control-Allow-Origin'] = origin
+            response.headers['Access-Control-Allow-Credentials'] = 'true'
+            response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS, PATCH'
+            response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With, X-Fingerprint'
+            response.headers['Access-Control-Max-Age'] = '3600'
+            logger.info(f"Handled OPTIONS preflight for origin: {origin}")
+            return response
+        else:
+            # Return 403 if origin is not allowed
+            logger.warning(f"OPTIONS request from disallowed origin: {origin}")
+            return '', 403
+
 # Add after_request handler as fallback to ensure CORS headers are always present
 # This is a safety net in case flask-cors doesn't catch all cases
 @app.after_request
@@ -159,6 +190,11 @@ def after_request(response):
     
     # Always ensure OPTIONS requests have proper headers
     if request.method == 'OPTIONS':
+        if origin and origin in allowed_origins:
+            if 'Access-Control-Allow-Origin' not in response.headers:
+                response.headers['Access-Control-Allow-Origin'] = origin
+            if 'Access-Control-Allow-Credentials' not in response.headers:
+                response.headers['Access-Control-Allow-Credentials'] = 'true'
         if 'Access-Control-Allow-Methods' not in response.headers:
             response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS, PATCH'
         if 'Access-Control-Allow-Headers' not in response.headers:
