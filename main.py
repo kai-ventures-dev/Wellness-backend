@@ -2,7 +2,7 @@ import os
 import logging
 import firebase_admin
 from firebase_admin import credentials, storage
-from flask import Flask, send_from_directory
+from flask import Flask, send_from_directory, request
 from flask_cors import CORS
 
 # Configure logging
@@ -93,14 +93,33 @@ from app.services.health_impact_analyzer import HealthImpactAnalyzer
 app = Flask(__name__)
 
 # Configure CORS with explicit settings for preflight requests
+# Allow specific production origin and localhost for development
+allowed_origins = [
+    "https://wellness-app-test.web.app",
+    "http://localhost:5173",  # Vite default dev server
+    "http://localhost:3000",  # Common React dev server
+    "http://127.0.0.1:5173",
+    "http://127.0.0.1:3000"
+]
+
+# Allow environment variable override for additional origins
+if os.getenv('CORS_ALLOWED_ORIGINS'):
+    additional_origins = os.getenv('CORS_ALLOWED_ORIGINS').split(',')
+    allowed_origins.extend([origin.strip() for origin in additional_origins])
+
+# Configure CORS - flask-cors will handle all CORS headers automatically
 CORS(app, 
      resources={r"/*": {
-         "origins": "*",
+         "origins": allowed_origins,
          "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"],
          "allow_headers": ["Content-Type", "Authorization", "X-Requested-With", "X-Fingerprint"],
          "expose_headers": ["Content-Type"],
-         "supports_credentials": False
+         "supports_credentials": True,  # Set to True to support cookies/auth headers
+         "max_age": 3600  # Cache preflight requests for 1 hour
      }})
+
+# Log CORS configuration for debugging
+logger.info(f"CORS configured with allowed origins: {allowed_origins}")
 
 app.static_folder = 'app/static'
 
@@ -111,6 +130,43 @@ app.register_blueprint(auth_blueprint, url_prefix='/api/auth')
 app.register_blueprint(chat_blueprint, url_prefix='/api/chat')
 app.register_blueprint(guest_routes, url_prefix='/api/guest')
 app.register_blueprint(recommendations_blueprint, url_prefix='/api/recommendations')
+
+# Add after_request handler as fallback to ensure CORS headers are always present
+# This is a safety net in case flask-cors doesn't catch all cases
+@app.after_request
+def after_request(response):
+    """Ensure CORS headers are present in all responses (fallback for flask-cors)"""
+    origin = request.headers.get('Origin')
+    
+    # Only add headers if flask-cors hasn't already added them
+    if 'Access-Control-Allow-Origin' not in response.headers and origin:
+        # Check if origin is in allowed list
+        if origin in allowed_origins:
+            response.headers['Access-Control-Allow-Origin'] = origin
+            response.headers['Access-Control-Allow-Credentials'] = 'true'
+            response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS, PATCH'
+            response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With, X-Fingerprint'
+            logger.info(f"Added CORS headers for origin: {origin}")
+        elif origin and os.getenv('CORS_ALLOWED_ORIGINS'):
+            # Check if origin is in environment variable list
+            env_origins = [o.strip() for o in os.getenv('CORS_ALLOWED_ORIGINS').split(',')]
+            if origin in env_origins:
+                response.headers['Access-Control-Allow-Origin'] = origin
+                response.headers['Access-Control-Allow-Credentials'] = 'true'
+                response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS, PATCH'
+                response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With, X-Fingerprint'
+                logger.info(f"Added CORS headers for origin from env: {origin}")
+    
+    # Always ensure OPTIONS requests have proper headers
+    if request.method == 'OPTIONS':
+        if 'Access-Control-Allow-Methods' not in response.headers:
+            response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS, PATCH'
+        if 'Access-Control-Allow-Headers' not in response.headers:
+            response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Requested-With, X-Fingerprint'
+        if 'Access-Control-Max-Age' not in response.headers:
+            response.headers['Access-Control-Max-Age'] = '3600'
+    
+    return response
 
 @app.route('/')
 def read_index():
